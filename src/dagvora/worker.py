@@ -7,7 +7,7 @@ import os
 import re
 import urllib.error
 import urllib.request
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -597,7 +597,7 @@ class AnthropicAgentBackend:
 @dataclass(frozen=True)
 class WorkerRunRecord:
     task_id: str
-    # none when the task failed before its worktree existed
+    # none when the task failed and left no branch to look at
     branch: str | None
     commit_sha: str | None
     files_changed: tuple[str, ...]
@@ -650,6 +650,7 @@ class CodingAgentExecutor:
         verify_command: Sequence[str] | None = None,
         max_turns: int = 12,
         max_cost_usd: float | None = None,
+        # also keeps the branch of a failed attempt, until a retry replaces it
         keep_worktrees: bool = False,
     ) -> None:
         if max_turns < 1:
@@ -674,6 +675,15 @@ class CodingAgentExecutor:
     @property
     def records(self) -> dict[str, WorkerRunRecord]:
         return self._records.copy()
+
+    async def sync_completed_branches(self, completed_task_ids: Iterable[str]) -> None:
+        # picks up branches that an earlier process finished; each task looks up
+        # its own prerequisites, so a resumed run needs this only to list them all
+        missing = [
+            task_id for task_id in completed_task_ids if task_id not in self._branches
+        ]
+        if missing:
+            self._branches.update(await self._worktrees.discover_branches(missing))
 
     async def execute(self, spec: TaskSpec) -> None:
         progress = _Progress()
@@ -702,6 +712,11 @@ class CodingAgentExecutor:
 
     async def _run(self, spec: TaskSpec, progress: _Progress) -> None:
         prerequisites = sorted(self._graph.dependencies[spec.id])
+        # the scheduler starts a task only once its prerequisites completed, so
+        # any branch they have is finished work
+        await self.sync_completed_branches(prerequisites)
+        # an interrupted run can execute a task again after it finished here
+        self._branches.pop(spec.id, None)
         worktree = await self._worktrees.create_worktree(
             spec.id,
             base_ref=self._base_ref,
@@ -712,6 +727,8 @@ class CodingAgentExecutor:
                 for task_id in prerequisites
                 if task_id in self._branches
             ],
+            # being asked to run this task means no earlier attempt counts
+            replace_existing=True,
         )
         progress.branch = worktree.branch
         try:
@@ -722,10 +739,19 @@ class CodingAgentExecutor:
             )
             progress.commit_sha = commit.sha
             progress.files_changed = commit.files_changed
-        finally:
+        except BaseException as error:
             if not self._keep_worktrees:
-                # the branch stays, because dependents merge it
-                await self._worktrees.cleanup_worktree(worktree)
+                try:
+                    await self._worktrees.cleanup_worktree(worktree, delete_branch=True)
+                    progress.branch = None
+                except WorktreeError as cleanup_error:
+                    # the next attempt replaces what is left, so report the
+                    # failure that matters
+                    error.add_note(f"cleanup also failed: {cleanup_error}")
+            raise
+        if not self._keep_worktrees:
+            # the branch stays, because dependents merge it
+            await self._worktrees.cleanup_worktree(worktree)
         self._branches[spec.id] = worktree.branch
 
     async def _converse(

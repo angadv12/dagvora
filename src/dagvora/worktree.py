@@ -5,7 +5,7 @@ import re
 import shutil
 import signal
 import uuid
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
@@ -276,8 +276,11 @@ class WorktreeManager:
         *,
         base_ref: str = "HEAD",
         merge_refs: Sequence[str] = (),
+        # discards whatever an earlier attempt at this task left behind, even
+        # its commits, instead of failing because it exists
+        replace_existing: bool = False,
     ) -> TaskWorktree:
-        name = self._claim_name(task_id)
+        name = await self._claim_name(task_id)
         worktree = TaskWorktree(
             task_id=task_id,
             path=self._root / name,
@@ -290,7 +293,9 @@ class WorktreeManager:
             (ref, await self._resolve_commit(ref)) for ref in dict.fromkeys(merge_refs)
         ]
         async with self._lock:
-            if worktree.path.exists() or await self._branch_exists(worktree.branch):
+            if replace_existing:
+                await self._discard_leftovers(worktree)
+            elif worktree.path.exists() or await self._branch_exists(worktree.branch):
                 raise WorktreeError(f"worktree already exists for task {task_id}")
             self._prepare_root()
             try:
@@ -316,6 +321,19 @@ class WorktreeManager:
             await self.cleanup_worktree(worktree, delete_branch=True)
             raise
         return worktree
+
+    async def discover_branches(self, task_ids: Iterable[str]) -> dict[str, str]:
+        # read from git, so a new manager with the same run id finds the work of
+        # one that died; a branch can also belong to an unfinished attempt, so
+        # only the caller knows which tasks completed
+        names = await self._branch_names()
+        found: dict[str, str] = {}
+        for task_id in task_ids:
+            name = self._name_for(task_id, names)
+            if name in names:
+                self._names[task_id] = name
+                found[task_id] = self._branch_prefix + name
+        return found
 
     async def commit_changes(
         self,
@@ -423,21 +441,61 @@ class WorktreeManager:
                 with suppress(OSError):
                     self._root.rmdir()
             if delete_branches:
-                refs = await self._git(
-                    "for-each-ref",
-                    "--format=%(refname:lstrip=2)",
-                    f"refs/heads/{self._branch_prefix}",
+                await self._delete_branches(
+                    *(self._branch_prefix + name for name in await self._branch_names())
                 )
-                await self._delete_branches(*refs.stdout.splitlines())
 
-    def _claim_name(self, task_id: str) -> str:
+    async def _claim_name(self, task_id: str) -> str:
         if task_id not in self._names:
-            name = _safe_name(task_id)
-            # "A" and "a" are one path on a case-insensitive filesystem
-            if name.casefold() in {used.casefold() for used in self._names.values()}:
-                name = _with_digest(name, task_id)
-            self._names[task_id] = name
+            existing = await self._branch_names()
+            # no await between choosing and claiming, so names stay distinct
+            self._names[task_id] = self._name_for(task_id, existing)
         return self._names[task_id]
+
+    def _name_for(self, task_id: str, existing: set[str]) -> str:
+        if task_id in self._names:
+            return self._names[task_id]
+        name = _safe_name(task_id)
+        distinct = _with_digest(name, task_id)
+        # "A" and "a" are one path on a case-insensitive filesystem; the names
+        # in git count too, so a resumed run gives each task the name it had
+        # whatever order the tasks come back in
+        taken = {used.casefold() for used in self._names.values()}
+        taken |= {other.casefold() for other in existing if other != name}
+        if distinct in existing or name.casefold() in taken:
+            return distinct
+        return name
+
+    async def _branch_names(self) -> set[str]:
+        # the run's branches, without the prefix they share
+        refs = await self._git(
+            "for-each-ref",
+            "--format=%(refname:lstrip=2)",
+            f"refs/heads/{self._branch_prefix}",
+        )
+        return {
+            branch.removeprefix(self._branch_prefix)
+            for branch in refs.stdout.splitlines()
+        }
+
+    async def _discard_leftovers(self, worktree: TaskWorktree) -> None:
+        # the caller holds the lock
+        registered = await self._list_worktrees()
+        if (
+            not self._owns_root
+            and worktree.path.exists()
+            and (worktree.path, worktree.branch) not in registered
+        ):
+            # a root the caller chose can hold other runs and other files
+            raise WorktreeError(
+                f"cannot replace {worktree.path}: not a worktree of {worktree.branch}"
+            )
+        for path, branch in registered:
+            # the run that died may have used a different root
+            if branch == worktree.branch and path != worktree.path:
+                await self._remove(path)
+        await self._remove(worktree.path)
+        await self._delete_branches(worktree.branch)
 
     def _prepare_root(self) -> None:
         self._root.mkdir(parents=True, exist_ok=True)
@@ -549,6 +607,10 @@ class WorktreeManager:
         # git refuses paths it no longer tracks; never delete outside our root
         if path.exists() and self._root in path.parents:
             await asyncio.to_thread(shutil.rmtree, path, ignore_errors=True)
+            # prune skips a locked entry, which a crash during worktree add leaves
+            await self._git(
+                "worktree", "remove", "--force", "--force", str(path), check=False
+            )
         if path.exists():
             raise WorktreeError(f"cannot remove worktree: {path}")
         await self._git("worktree", "prune")
