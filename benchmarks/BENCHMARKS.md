@@ -8,10 +8,10 @@ uv run python benchmarks/run_benchmarks.py
 
 No network or model is involved. The scheduler, planner, worktree manager, git, and SQLite are real; the work inside each task is simulated. Timings change from run to run and machine to machine. The counts do not.
 
-- Measured: 2026-12-27T16:47:55+00:00, in 13.7 s
-- Python: CPython 3.13.18, SQLite 3.53.1, git version 2.56.0
+- Measured: 2026-12-27T16:50:30+00:00, in 10.9 s
+- Python: CPython 3.12.15, SQLite 3.53.1, git version 2.56.0
 - System: Linux 7.2.15-1-omarchy, x86_64, 12 logical CPUs
-- Commit checked out: af73310
+- Commit checked out: a323dfb
 - Broken invariants: none
 
 ## 1. Scheduling strategies
@@ -20,19 +20,19 @@ No network or model is involved. The scheduler, planner, worktree manager, git, 
 
 | Strategy | Resolved | Total time | Mean / max peak concurrency | Retries | Wasted work | Mutations applied |
 | --- | --- | --- | --- | --- | --- | --- |
-| Sequential Single Agent | 24/24 (100.0%) | 3.37 s | 1 / 1 | 8 | 64 ms | 0 |
-| Static Parallel DAG | 17/24 (70.8%) | 1.41 s | 5.1 / 16 | 8 | 130 ms | 0 |
-| Dynamic Mutable DAG (Dagvora) | 24/24 (100.0%) | 1.50 s | 5.4 / 16 | 8 | 66 ms | 20 |
+| Sequential Single Agent | 24/24 (100.0%) | 3.36 s | 1 / 1 | 8 | 65 ms | 0 |
+| Static Parallel DAG | 17/24 (70.8%) | 1.41 s | 5.1 / 16 | 8 | 131 ms | 0 |
+| Dynamic Mutable DAG (Dagvora) | 24/24 (100.0%) | 1.50 s | 5.4 / 16 | 8 | 67 ms | 20 |
 
-Dynamic vs. sequential: **2.25x** on total time, 2.32x for the median scenario.
+Dynamic vs. sequential: **2.25x** on total time, 2.33x for the median scenario.
 
 | Scenario kind | Scenarios | Sequential resolved | Static resolved | Dynamic resolved | Median speedup, dynamic vs. sequential |
 | --- | --- | --- | --- | --- | --- |
-| Wide fan-out | 5 | 5 | 5 | 5 | 4.66x |
-| Diamond build | 4 | 4 | 4 | 4 | 1.5x |
+| Wide fan-out | 5 | 5 | 5 | 5 | 4.51x |
+| Diamond build | 4 | 4 | 4 | 4 | 1.51x |
 | Deep pipeline | 4 | 4 | 4 | 4 | 1.46x |
-| Discovered prerequisite | 7 | 7 | 0 | 7 | 2.34x |
-| Transient failure | 4 | 4 | 4 | 4 | 2.15x |
+| Discovered prerequisite | 7 | 7 | 0 | 7 | 2.36x |
+| Transient failure | 4 | 4 | 4 | 4 | 2.16x |
 
 How to read this:
 
@@ -78,14 +78,14 @@ How to read this:
 
 | Feature | Tasks | Sequential | Concurrent | Peak | Speedup |
 | --- | --- | --- | --- | --- | --- |
-| auth | 5 | 742 ms | 475 ms | 3 | 1.56x |
-| billing | 4 | 592 ms | 456 ms | 2 | 1.3x |
-| search | 4 | 602 ms | 461 ms | 2 | 1.3x |
-| reports | 4 | 592 ms | 309 ms | 3 | 1.91x |
-| notifications | 5 | 752 ms | 466 ms | 3 | 1.61x |
-| imports | 4 | 592 ms | 326 ms | 3 | 1.82x |
+| auth | 5 | 421 ms | 287 ms | 3 | 1.47x |
+| billing | 4 | 334 ms | 267 ms | 2 | 1.25x |
+| search | 4 | 343 ms | 268 ms | 2 | 1.28x |
+| reports | 4 | 333 ms | 183 ms | 3 | 1.82x |
+| notifications | 5 | 428 ms | 270 ms | 3 | 1.59x |
+| imports | 4 | 335 ms | 200 ms | 3 | 1.67x |
 
-- Speedup: **1.55x** on total time, 1.58x for the median feature
+- Speedup: **1.49x** on total time, 1.53x for the median feature
 - Tasks whose verification passed: 52/52 (100.0%)
 - Features that merged into `main` and passed every check there: 12/12 (100.0%)
 - Isolation probes that read another task's file: 0 of 52
@@ -93,7 +93,7 @@ How to read this:
 
 How to read this:
 
-- Each task includes 30 ms of simulated model time. The median sequential task took 149 ms, so the rest is git, file, and Python work. Real model time is far longer, which hides more of that overhead.
+- Each task includes 30 ms of simulated model time. The median sequential task took 85 ms, so the rest is git, file, and Python work. Real model time is far longer, which hides more of that overhead.
 - Each module imports the modules it depends on, so its check passes only if their branches were merged into its worktree.
 - The probe has every task write its id to the same path and read it back a turn later.
 
@@ -103,8 +103,8 @@ Each trial copies the SQLite database and its write-ahead log partway through a 
 
 | Planned tasks | Trials | Median recovery | p95 recovery | Most events replayed | Completed tasks run again | Interrupted tasks run again | Runs finished |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| 50 | 10 | 0.74 ms | 1.05 ms | 102 | 0 of 250 | 38 | 10/10 |
-| 200 | 10 | 2.16 ms | 3.16 ms | 401 | 0 of 1000 | 40 | 10/10 |
+| 50 | 10 | 0.61 ms | 0.88 ms | 102 | 0 of 250 | 38 | 10/10 |
+| 200 | 10 | 2.11 ms | 3.33 ms | 401 | 0 of 1000 | 40 | 10/10 |
 
 How to read this:
 
