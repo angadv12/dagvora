@@ -12,6 +12,9 @@ dependencies = [
     "pydantic>=2.9,<3",
 ]
 
+[project.scripts]
+dagvora = "dagvora.cli:main"
+
 [dependency-groups]
 dev = [
     "pytest>=8,<9",

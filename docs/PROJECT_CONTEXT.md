@@ -55,7 +55,7 @@ If one task fails:
 - Leave its dependents `PENDING`
 - Report remaining pending tasks as blocked in the final run summary
 
-V1 does not retry, checkpoint, cancel, revert, or restart work.
+With default settings (`SchedulerConfig()`), a failed task is not retried or cancelled; opt-in `SchedulerConfig` and `EventStore` (Stage 7) add bounded retries, per-attempt timeouts, cost budgets, SQLite WAL event-sourced checkpoint/resume, and graph-version rollback.
 
 ## Technical choices
 
@@ -70,56 +70,34 @@ V1 does not retry, checkpoint, cancel, revert, or restart work.
 
 ## Current state
 
-Stages 1, 2, 3, and 4 are complete.
+Stages 1 through 8 are complete.
 
-Stage 1, graph core:
+Stages 1–4 (V1 core) remain intact and backward-compatible:
+- Stage 1: graph core (`models.py`, `graph.py`) — COMPLETE
+- Stage 2: execution core (`state.py`, `scheduler.py`) — COMPLETE
+- Stage 3: live graph mutation (`Scheduler.add_task`, `Scheduler.add_dependency`) — COMPLETE
+- Stage 4: structured mutation proposal queue (`proposals.py`, `ContextVar` `ProposalHandle`) — COMPLETE
 
-- Task and dependency storage
-- Bidirectional edge tracking
-- Duplicate and missing-task validation
-- Cycle-safe dependency insertion
-- Atomic rejection of invalid edges
-- Kahn topological sorting
+Stage 5, LLM planner (`src/dagvora/planner.py`):
+- Frozen Pydantic `PlannedTask`, `PlannedDependency`, and `PlanDraft` models (rejecting unknown fields so malformed LLM output enters the repair loop rather than silently dropping edges)
+- `DAGPlanner.plan_into` validates every draft against a snapshot copy of the live graph and state, feeding exact error messages (including cycle paths) back into a bounded repair loop (`max_repairs`), and applies accepted plans atomically in topological order with zero partial writes on failure
+- `DAGPlanner.expand_task` allows running workers to plan newly discovered prerequisites strictly through `ProposalHandle`
+- Pluggable `PlannerBackend` protocol with `CallablePlannerBackend` and zero-extra-dependency `AnthropicPlannerBackend` (defaulting to `claude-sonnet-5-6` with `tool_choice: auto`)
 
-Stage 2, execution core:
+Stage 6, isolated git worktrees & coding-agent workers (`src/dagvora/worktree.py`, `src/dagvora/worker.py`):
+- Async `WorktreeManager` with lock-serialized repo ref mutations, multi-parent DAG prerequisite branch merging, conflict detection (`MergeConflictError`), verification command execution, temporary-worktree target-branch merging, and safe retry/resume worktree replacement (`replace_existing`, `discover_branches`)
+- Path-jailed `WorkspaceTools` rejecting `../` and symlink escapes, bridging `propose_task` / `propose_dependency` into `current_proposals()`, and stripping Anthropic API keys from subprocess `run_command` environments
+- `CodingAgentExecutor` with pluggable `AgentModelBackend` (`AnthropicAgentBackend`, `ScriptedAgentBackend`), turn/cost limits, verification gating, and automatic prerequisite branch lookup across `Scheduler.resume()`
 
-- `TaskSpec` in `src/dagvora/models.py` is a frozen Pydantic model with `id`, `title`, and optional `description`
-- `TaskGraph` in `src/dagvora/graph.py` stores `TaskSpec` values and owns topology in `graph.dependencies` and `graph.dependents`; the `Task` dataclass is gone
-- `ExecutionState` in `src/dagvora/state.py` is plain Python and owns only the id to `TaskState` map, `LEGAL_TRANSITIONS`, and an atomic `transition`
-- An illegal transition raises `InvalidTransitionError` and leaves the state unchanged
-- `Executor` and `Scheduler` in `src/dagvora/scheduler.py` run ready work concurrently, track in-flight `asyncio.Task` objects explicitly, and settle each completion as `COMPLETED` or `FAILED`
-- A worker exception is never re-raised and never fails another task
-- `RunSummary` carries sorted, disjoint `completed`, `failed`, and `blocked` id tuples plus the final `states` map
+Stage 7, hardening & event-sourced persistence (`src/dagvora/persistence.py`, `src/dagvora/scheduler.py`, `src/dagvora/state.py`):
+- `SchedulerConfig`: `max_concurrency`, per-attempt `asyncio.timeout` (`task_timeout_s`), bounded retries (`max_retries`, `retry_backoff_s`), and cost-budget enforcement (`max_cost_usd` + `cost_provider`)
+- Event-sourced `RunEvent` discriminated union persisted via `EventStore` (`InMemoryEventStore`, WAL-mode `SQLiteEventStore`), deterministic `replay_events` / `graph_at`, crash-recovery `Scheduler.resume()` (resetting interrupted `RUNNING` tasks without re-executing `COMPLETED` tasks), and atomic `Scheduler.rollback_graph(target_version)`
+- Decoupled `observer` callback hook on `Scheduler`
 
-Stage 3, live graph mutation:
-
-- `Scheduler.add_task` registers a new `TaskSpec` in both `TaskGraph` and `ExecutionState`; it checks the graph before registering state, so a duplicate id changes neither store
-- `Scheduler.add_dependency` rejects a `RUNNING`, `COMPLETED`, or `FAILED` dependent with `TaskStartedError` before touching the graph, then delegates to `TaskGraph.add_dependency` for missing-task and cycle checks
-- A `READY` dependent that gains an unfinished prerequisite returns to `PENDING`; `READY -> PENDING` is the one transition added to `LEGAL_TRANSITIONS`
-- `run()` waits on its running tasks and a wakeup future that `add_task` resolves, so inserted work starts without waiting for a running task to finish
-- Mutations are synchronous calls on the event loop, so the scheduler stays the single writer and never observes a partial mutation
-
-Stage 4, structured mutation proposal queue:
-
-- `src/dagvora/proposals.py` holds `AddTaskProposal` and `AddDependencyProposal`, frozen Pydantic models joined as `MutationProposal`; each records `proposed_by`, the id of the task that proposed it
-- `ProposalQueue` holds proposals only, in submission order, and calls the scheduler's wakeup on every submit
-- `ProposalHandle` holds a queue reference and a task id, never the graph or the state; `propose_task` and `propose_dependency` stamp `proposed_by` with that id, enqueue the proposal, and return it
-- `Scheduler.run` starts each worker through a private `_execute` coroutine that binds the worker's handle in a `ContextVar` inside its own `asyncio.Task`; `current_proposals()` returns that handle and raises `ProposalContextError` outside a scheduled worker, and `Executor.execute(spec)` keeps its signature
-- `_execute` closes the handle when its worker settles, so a task the worker left running cannot propose afterwards and nothing is queued after `run()` returns
-- `Scheduler.add_task` takes keyword-only `prerequisites`; it validates the id and every prerequisite before writing, then registers the task and all its edges in one synchronous step, so a rejection is all-or-nothing and the task never exists without its edges
-- `run()` drains the queue at the top of every iteration, before readiness promotion, and applies each proposal through `add_task` or `add_dependency`; a settled worker's proposals land before the readiness check that follows, and the run cannot end with proposals queued
-- A submit resolves the run loop's wakeup future, so proposals from running workers are applied without waiting for any worker to finish
-- A rejected proposal (`CycleError`, `TaskStartedError`, `DuplicateTaskError`, `MissingTaskError`) changes nothing and is recorded; it is never raised into the worker and never fails the proposer's task or the run
-- Proposals from a worker that raises are still applied, and that worker's task is `FAILED` as usual
-- `RunSummary.proposals` is a tuple of `ProposalOutcome(proposal, applied, reason)` in application order; `reason` is `None` when applied and the error class name and message when rejected
-
-One hundred five tests pass: fifteen graph and schema, nineteen execution state, thirty-one scheduler, twenty proposal queue and handle, and twenty scheduler proposal drain. Scheduler and proposal tests use `asyncio.Event` for ordering and run through `asyncio.run` from sync test functions; there is no sleep-based sequencing and no async test plugin.
-
-The Stage 1 inconsistencies are resolved. `models.py` holds the schema, `graph.py` no longer defines a task type, and the README matches the code.
-
-## Next milestone: Stage 5
-
-Add the LLM planner. Its output reaches the graph only as mutation proposals that the scheduler validates and applies.
+Stage 8, observability, CLI & empirical benchmarks (`src/dagvora/observability.py`, `src/dagvora/cli.py`, `benchmarks/run_benchmarks.py`):
+- `RunTelemetry`, ASCII DAG tree renderer (`render_run_tree`), `OTelObserver` (compatible with `opentelemetry-sdk` plus zero-dependency `InMemoryTracer`), and `combine_observers`
+- `dagvora` CLI (`demo`, `inspect`, `bench`)
+- Reproducible 4-suite benchmark harness (`benchmarks/run_benchmarks.py`) generating `benchmarks/BENCHMARKS.md` and `benchmarks/results.json`
 
 ## Roadmap
 
@@ -127,7 +105,9 @@ Add the LLM planner. Its output reaches the graph only as mutation proposals tha
 - Stage 2: execution core, COMPLETE
 - Stage 3: live graph mutation, COMPLETE
 - Stage 4: structured mutation proposal queue, COMPLETE
-- Stage 5: LLM planner, NEXT
-- Stage 6: isolated coding-agent workers
+- Stage 5: LLM planner & repair loop, COMPLETE
+- Stage 6: isolated git-worktree coding-agent workers, COMPLETE
+- Stage 7: retries, timeouts, budgets, SQLite WAL persistence, checkpoint/resume & graph rollback, COMPLETE
+- Stage 8: observability, OpenTelemetry tracing, CLI & empirical benchmarks, COMPLETE
 
-Later versions may add persistence, retries, checkpointing, cancellation, reversion, graph versioning, and distributed workers.
+Future work: distributed multi-host worker pools (Redis/Postgres backends), OS/container command sandboxing, and live SWE-bench evaluation runs.
