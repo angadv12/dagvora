@@ -1,0 +1,1845 @@
+{
+  "generated_at": "2026-12-27T16:47:55+00:00",
+  "quick": false,
+  "elapsed_s": 13.686532580759376,
+  "system": {
+    "python": "CPython 3.13.18",
+    "os": "Linux 7.2.15-1-omarchy",
+    "machine": "x86_64",
+    "logical_cpus": 12,
+    "sqlite": "3.53.1",
+    "git": "git version 2.56.0",
+    "dagvora_commit": "af73310"
+  },
+  "broken_invariants": [],
+  "suites": {
+    "scheduling": {
+      "scenario_count": 24,
+      "strategies": {
+        "Sequential Single Agent": {
+          "resolved": 24,
+          "resolution_rate_pct": 100.0,
+          "wall_s": 3.3671981883235276,
+          "mean_peak_concurrency": 1,
+          "max_peak_concurrency": 1,
+          "retries": 8,
+          "wasted_s": 0.06447925977408886,
+          "mutations_applied": 0
+        },
+        "Static Parallel DAG": {
+          "resolved": 17,
+          "resolution_rate_pct": 70.8,
+          "wall_s": 1.4064352493733168,
+          "mean_peak_concurrency": 5.1,
+          "max_peak_concurrency": 16,
+          "retries": 8,
+          "wasted_s": 0.13048330461606383,
+          "mutations_applied": 0
+        },
+        "Dynamic Mutable DAG (Dagvora)": {
+          "resolved": 24,
+          "resolution_rate_pct": 100.0,
+          "wall_s": 1.4965124567970634,
+          "mean_peak_concurrency": 5.4,
+          "max_peak_concurrency": 16,
+          "retries": 8,
+          "wasted_s": 0.06617870926856995,
+          "mutations_applied": 20
+        }
+      },
+      "kinds": {
+        "Wide fan-out": {
+          "scenarios": 5,
+          "resolved": {
+            "Sequential Single Agent": 5,
+            "Static Parallel DAG": 5,
+            "Dynamic Mutable DAG (Dagvora)": 5
+          },
+          "median_speedup": 4.66
+        },
+        "Diamond build": {
+          "scenarios": 4,
+          "resolved": {
+            "Sequential Single Agent": 4,
+            "Static Parallel DAG": 4,
+            "Dynamic Mutable DAG (Dagvora)": 4
+          },
+          "median_speedup": 1.5
+        },
+        "Deep pipeline": {
+          "scenarios": 4,
+          "resolved": {
+            "Sequential Single Agent": 4,
+            "Static Parallel DAG": 4,
+            "Dynamic Mutable DAG (Dagvora)": 4
+          },
+          "median_speedup": 1.46
+        },
+        "Discovered prerequisite": {
+          "scenarios": 7,
+          "resolved": {
+            "Sequential Single Agent": 7,
+            "Static Parallel DAG": 0,
+            "Dynamic Mutable DAG (Dagvora)": 7
+          },
+          "median_speedup": 2.34
+        },
+        "Transient failure": {
+          "scenarios": 4,
+          "resolved": {
+            "Sequential Single Agent": 4,
+            "Static Parallel DAG": 4,
+            "Dynamic Mutable DAG (Dagvora)": 4
+          },
+          "median_speedup": 2.15
+        }
+      },
+      "total_speedup": 2.25,
+      "median_speedup": 2.32,
+      "scenarios": [
+        {
+          "scenario": "8 modules",
+          "kind": "Wide fan-out",
+          "planned_tasks": 10,
+          "speedup": 3.11,
+          "runs": {
+            "Sequential Single Agent": {
+              "resolved": true,
+              "completed": 10,
+              "failed": 0,
+              "blocked": 0,
+              "wall_s": 0.1383819580078125,
+              "peak_concurrency": 1,
+              "retries": 0,
+              "wasted_s": 0.0,
+              "mutations_applied": 0
+            },
+            "Static Parallel DAG": {
+              "resolved": true,
+              "completed": 10,
+              "failed": 0,
+              "blocked": 0,
+              "wall_s": 0.0444249608553946,
+              "peak_concurrency": 8,
+              "retries": 0,
+              "wasted_s": 0.0,
+              "mutations_applied": 0
+            },
+            "Dynamic Mutable DAG (Dagvora)": {
+              "resolved": true,
+              "completed": 10,
+              "failed": 0,
+              "blocked": 0,
+              "wall_s": 0.04445275431498885,
+              "peak_concurrency": 8,
+              "retries": 0,
+              "wasted_s": 0.0,
+              "mutations_applied": 0
+            }
+          }
+        },
+        {
+          "scenario": "10 modules",
+          "kind": "Wide fan-out",
+          "planned_tasks": 12,
+          "speedup": 3.78,
+          "runs": {
+            "Sequential Single Agent": {
+              "resolved": true,
+              "completed": 12,
+              "failed": 0,
+              "blocked": 0,
+              "wall_s": 0.16733858222141862,
+              "peak_concurrency": 1,
+              "retries": 0,
+              "wasted_s": 0.0,
+              "mutations_applied": 0
+            },
+            "Static Parallel DAG": {
+              "resolved": true,
+              "completed": 12,
+              "failed": 0,
+              "blocked": 0,
+              "wall_s": 0.04491962119936943,
+              "peak_concurrency": 10,
+              "retries": 0,
+              "wasted_s": 0.0,
+              "mutations_applied": 0
+            },
+            "Dynamic Mutable DAG (Dagvora)": {
+              "resolved": true,
+              "completed": 12,
+              "failed": 0,
+              "blocked": 0,
+              "wall_s": 0.04429188510403037,
+              "peak_concurrency": 10,
+              "retries": 0,
+              "wasted_s": 0.0,
+              "mutations_applied": 0
+            }
+          }
+        },
+        {
+          "scenario": "12 modules",
+          "kind": "Wide fan-out",
+          "planned_tasks": 14,
+          "speedup": 4.66,
+          "runs": {
+            "Sequential Single Agent": {
+              "resolved": true,
+              "completed": 14,
+              "failed": 0,
+              "blocked": 0,
+              "wall_s": 0.19416330102831125,
+              "peak_concurrency": 1,
+              "retries": 0,
+              "wasted_s": 0.0,
+              "mutations_applied": 0
+            },
+            "Static Parallel DAG": {
+              "resolved": true,
+              "completed": 14,
+              "failed": 0,
+              "blocked": 0,
+              "wall_s": 0.042902595829218626,
+              "peak_concurrency": 12,
+              "retries": 0,
+              "wasted_s": 0.0,
+              "mutations_applied": 0
+            },
+            "Dynamic Mutable DAG (Dagvora)": {
+              "resolved": true,
+              "completed": 14,
+              "failed": 0,
+              "blocked": 0,
+              "wall_s": 0.04166679410263896,
+              "peak_concurrency": 12,
+              "retries": 0,
+              "wasted_s": 0.0,
+              "mutations_applied": 0
+            }
+          }
+        },
+        {
+          "scenario": "14 modules",
+          "kind": "Wide fan-out",
+          "planned_tasks": 16,
+          "speedup": 5.11,
+          "runs": {
+            "Sequential Single Agent": {
+              "resolved": true,
+              "completed": 16,
+              "failed": 0,
+              "blocked": 0,
+              "wall_s": 0.2190021970309317,
+              "peak_concurrency": 1,
+              "retries": 0,
+              "wasted_s": 0.0,
+              "mutations_applied": 0
+            },
+            "Static Parallel DAG": {
+              "resolved": true,
+              "completed": 16,
+              "failed": 0,
+              "blocked": 0,
+              "wall_s": 0.042581608053296804,
+              "peak_concurrency": 14,
+              "retries": 0,
+              "wasted_s": 0.0,
+              "mutations_applied": 0
+            },
+            "Dynamic Mutable DAG (Dagvora)": {
+              "resolved": true,
+              "completed": 16,
+              "failed": 0,
+              "blocked": 0,
+              "wall_s": 0.04283540556207299,
+              "peak_concurrency": 14,
+              "retries": 0,
+              "wasted_s": 0.0,
+              "mutations_applied": 0
+            }
+          }
+        },
+        {
+          "scenario": "16 modules",
+          "kind": "Wide fan-out",
+          "planned_tasks": 18,
+          "speedup": 6.22,
+          "runs": {
+            "Sequential Single Agent": {
+              "resolved": true,
+              "completed": 18,
+              "failed": 0,
+              "blocked": 0,
+              "wall_s": 0.24757866095751524,
+              "peak_concurrency": 1,
+              "retries": 0,
+              "wasted_s": 0.0,
+              "mutations_applied": 0
+            },
+            "Static Parallel DAG": {
+              "resolved": true,
+              "completed": 18,
+              "failed": 0,
+              "blocked": 0,
+              "wall_s": 0.039667090866714716,
+              "peak_concurrency": 16,
+              "retries": 0,
+              "wasted_s": 0.0,
+              "mutations_applied": 0
+            },
+            "Dynamic Mutable DAG (Dagvora)": {
+              "resolved": true,
+              "completed": 18,
+              "failed": 0,
+              "blocked": 0,
+              "wall_s": 0.039825242944061756,
+              "peak_concurrency": 16,
+              "retries": 0,
+              "wasted_s": 0.0,
+              "mutations_applied": 0
+            }
+          }
+        },
+        {
+          "scenario": "one diamond, 2 wide",
+          "kind": "Diamond build",
+          "planned_tasks": 4,
+          "speedup": 1.35,
+          "runs": {
+            "Sequential Single Agent": {
+              "resolved": true,
+              "completed": 4,
+              "failed": 0,
+              "blocked": 0,
+              "wall_s": 0.05377512285485864,
+              "peak_concurrency": 1,
+              "retries": 0,
+              "wasted_s": 0.0,
+              "mutations_applied": 0
+            },
+            "Static Parallel DAG": {
+              "resolved": true,
+              "completed": 4,
+              "failed": 0,
+              "blocked": 0,
+              "wall_s": 0.039711504708975554,
+              "peak_concurrency": 2,
+              "retries": 0,
+              "wasted_s": 0.0,
+              "mutations_applied": 0
+            },
+            "Dynamic Mutable DAG (Dagvora)": {
+              "resolved": true,
+              "completed": 4,
+              "failed": 0,
+              "blocked": 0,
+              "wall_s": 0.03972336929291487,
+              "peak_concurrency": 2,
+              "retries": 0,
+              "wasted_s": 0.0,
+              "mutations_applied": 0
+            }
+          }
+        },
+        {
+          "scenario": "one diamond, 5 wide",
+          "kind": "Diamond build",
+          "planned_tasks": 7,
+          "speedup": 2.3,
+          "runs": {
+            "Sequential Single Agent": {
+              "resolved": true,
+              "completed": 7,
+              "failed": 0,
+              "blocked": 0,
+              "wall_s": 0.09715884225443006,
+              "peak_concurrency": 1,
+              "retries": 0,
+              "wasted_s": 0.0,
+              "mutations_applied": 0
+            },
+            "Static Parallel DAG": {
+              "resolved": true,
+              "completed": 7,
+              "failed": 0,
+              "blocked": 0,
+              "wall_s": 0.04218415962532163,
+              "peak_concurrency": 5,
+              "retries": 0,
+              "wasted_s": 0.0,
+              "mutations_applied": 0
+            },
+            "Dynamic Mutable DAG (Dagvora)": {
+              "resolved": true,
+              "completed": 7,
+              "failed": 0,
+              "blocked": 0,
+              "wall_s": 0.04218379966914654,
+              "peak_concurrency": 5,
+              "retries": 0,
+              "wasted_s": 0.0,
+              "mutations_applied": 0
+            }
+          }
+        },
+        {
+          "scenario": "two diamonds, 3 wide",
+          "kind": "Diamond build",
+          "planned_tasks": 9,
+          "speedup": 1.65,
+          "runs": {
+            "Sequential Single Agent": {
+              "resolved": true,
+              "completed": 9,
+              "failed": 0,
+              "blocked": 0,
+              "wall_s": 0.12186315283179283,
+              "peak_concurrency": 1,
+              "retries": 0,
+              "wasted_s": 0.0,
+              "mutations_applied": 0
+            },
+            "Static Parallel DAG": {
+              "resolved": true,
+              "completed": 9,
+              "failed": 0,
+              "blocked": 0,
+              "wall_s": 0.0735704330727458,
+              "peak_concurrency": 3,
+              "retries": 0,
+              "wasted_s": 0.0,
+              "mutations_applied": 0
+            },
+            "Dynamic Mutable DAG (Dagvora)": {
+              "resolved": true,
+              "completed": 9,
+              "failed": 0,
+              "blocked": 0,
+              "wall_s": 0.07365772407501936,
+              "peak_concurrency": 3,
+              "retries": 0,
+              "wasted_s": 0.0,
+              "mutations_applied": 0
+            }
+          }
+        },
+        {
+          "scenario": "three diamonds, 2 wide",
+          "kind": "Diamond build",
+          "planned_tasks": 10,
+          "speedup": 1.35,
+          "runs": {
+            "Sequential Single Agent": {
+              "resolved": true,
+              "completed": 10,
+              "failed": 0,
+              "blocked": 0,
+              "wall_s": 0.1381321670487523,
+              "peak_concurrency": 1,
+              "retries": 0,
+              "wasted_s": 0.0,
+              "mutations_applied": 0
+            },
+            "Static Parallel DAG": {
+              "resolved": true,
+              "completed": 10,
+              "failed": 0,
+              "blocked": 0,
+              "wall_s": 0.10162201710045338,
+              "peak_concurrency": 2,
+              "retries": 0,
+              "wasted_s": 0.0,
+              "mutations_applied": 0
+            },
+            "Dynamic Mutable DAG (Dagvora)": {
+              "resolved": true,
+              "completed": 10,
+              "failed": 0,
+              "blocked": 0,
+              "wall_s": 0.10241807019338012,
+              "peak_concurrency": 2,
+              "retries": 0,
+              "wasted_s": 0.0,
+              "mutations_applied": 0
+            }
+          }
+        },
+        {
+          "scenario": "1 lane, 6 deep",
+          "kind": "Deep pipeline",
+          "planned_tasks": 6,
+          "speedup": 1.0,
+          "runs": {
+            "Sequential Single Agent": {
+              "resolved": true,
+              "completed": 6,
+              "failed": 0,
+              "blocked": 0,
+              "wall_s": 0.0824028137139976,
+              "peak_concurrency": 1,
+              "retries": 0,
+              "wasted_s": 0.0,
+              "mutations_applied": 0
+            },
+            "Static Parallel DAG": {
+              "resolved": true,
+              "completed": 6,
+              "failed": 0,
+              "blocked": 0,
+              "wall_s": 0.08264551125466824,
+              "peak_concurrency": 1,
+              "retries": 0,
+              "wasted_s": 0.0,
+              "mutations_applied": 0
+            },
+            "Dynamic Mutable DAG (Dagvora)": {
+              "resolved": true,
+              "completed": 6,
+              "failed": 0,
+              "blocked": 0,
+              "wall_s": 0.08217750396579504,
+              "peak_concurrency": 1,
+              "retries": 0,
+              "wasted_s": 0.0,
+              "mutations_applied": 0
+            }
+          }
+        },
+        {
+          "scenario": "1 lane, 9 deep",
+          "kind": "Deep pipeline",
+          "planned_tasks": 9,
+          "speedup": 1.0,
+          "runs": {
+            "Sequential Single Agent": {
+              "resolved": true,
+              "completed": 9,
+              "failed": 0,
+              "blocked": 0,
+              "wall_s": 0.12162214610725641,
+              "peak_concurrency": 1,
+              "retries": 0,
+              "wasted_s": 0.0,
+              "mutations_applied": 0
+            },
+            "Static Parallel DAG": {
+              "resolved": true,
+              "completed": 9,
+              "failed": 0,
+              "blocked": 0,
+              "wall_s": 0.12206487078219652,
+              "peak_concurrency": 1,
+              "retries": 0,
+              "wasted_s": 0.0,
+              "mutations_applied": 0
+            },
+            "Dynamic Mutable DAG (Dagvora)": {
+              "resolved": true,
+              "completed": 9,
+              "failed": 0,
+              "blocked": 0,
+              "wall_s": 0.12198807531967759,
+              "peak_concurrency": 1,
+              "retries": 0,
+              "wasted_s": 0.0,
+              "mutations_applied": 0
+            }
+          }
+        },
+        {
+          "scenario": "2 lanes, 5 deep",
+          "kind": "Deep pipeline",
+          "planned_tasks": 10,
+          "speedup": 1.92,
+          "runs": {
+            "Sequential Single Agent": {
+              "resolved": true,
+              "completed": 10,
+              "failed": 0,
+              "blocked": 0,
+              "wall_s": 0.13834182918071747,
+              "peak_concurrency": 1,
+              "retries": 0,
+              "wasted_s": 0.0,
+              "mutations_applied": 0
+            },
+            "Static Parallel DAG": {
+              "resolved": true,
+              "completed": 10,
+              "failed": 0,
+              "blocked": 0,
+              "wall_s": 0.07220635423436761,
+              "peak_concurrency": 2,
+              "retries": 0,
+              "wasted_s": 0.0,
+              "mutations_applied": 0
+            },
+            "Dynamic Mutable DAG (Dagvora)": {
+              "resolved": true,
+              "completed": 10,
+              "failed": 0,
+              "blocked": 0,
+              "wall_s": 0.07202840410172939,
+              "peak_concurrency": 2,
+              "retries": 0,
+              "wasted_s": 0.0,
+              "mutations_applied": 0
+            }
+          }
+        },
+        {
+          "scenario": "3 lanes, 4 deep",
+          "kind": "Deep pipeline",
+          "planned_tasks": 12,
+          "speedup": 2.68,
+          "runs": {
+            "Sequential Single Agent": {
+              "resolved": true,
+              "completed": 12,
+              "failed": 0,
+              "blocked": 0,
+              "wall_s": 0.16706216661259532,
+              "peak_concurrency": 1,
+              "retries": 0,
+              "wasted_s": 0.0,
+              "mutations_applied": 0
+            },
+            "Static Parallel DAG": {
+              "resolved": true,
+              "completed": 12,
+              "failed": 0,
+              "blocked": 0,
+              "wall_s": 0.06255036918446422,
+              "peak_concurrency": 3,
+              "retries": 0,
+              "wasted_s": 0.0,
+              "mutations_applied": 0
+            },
+            "Dynamic Mutable DAG (Dagvora)": {
+              "resolved": true,
+              "completed": 12,
+              "failed": 0,
+              "blocked": 0,
+              "wall_s": 0.06238623382523656,
+              "peak_concurrency": 3,
+              "retries": 0,
+              "wasted_s": 0.0,
+              "mutations_applied": 0
+            }
+          }
+        },
+        {
+          "scenario": "migration missing before one module",
+          "kind": "Discovered prerequisite",
+          "planned_tasks": 6,
+          "speedup": 1.99,
+          "runs": {
+            "Sequential Single Agent": {
+              "resolved": true,
+              "completed": 6,
+              "failed": 0,
+              "blocked": 0,
+              "wall_s": 0.10267452895641327,
+              "peak_concurrency": 1,
+              "retries": 0,
+              "wasted_s": 0.0,
+              "mutations_applied": 0
+            },
+            "Static Parallel DAG": {
+              "resolved": false,
+              "completed": 4,
+              "failed": 1,
+              "blocked": 1,
+              "wall_s": 0.0275497417896986,
+              "peak_concurrency": 4,
+              "retries": 0,
+              "wasted_s": 0.00619732728227973,
+              "mutations_applied": 0
+            },
+            "Dynamic Mutable DAG (Dagvora)": {
+              "resolved": true,
+              "completed": 7,
+              "failed": 0,
+              "blocked": 0,
+              "wall_s": 0.05153708765283227,
+              "peak_concurrency": 4,
+              "retries": 0,
+              "wasted_s": 0.0,
+              "mutations_applied": 2
+            }
+          }
+        },
+        {
+          "scenario": "helper shared by three modules",
+          "kind": "Discovered prerequisite",
+          "planned_tasks": 8,
+          "speedup": 2.61,
+          "runs": {
+            "Sequential Single Agent": {
+              "resolved": true,
+              "completed": 8,
+              "failed": 0,
+              "blocked": 0,
+              "wall_s": 0.12274141376838088,
+              "peak_concurrency": 1,
+              "retries": 0,
+              "wasted_s": 0.0,
+              "mutations_applied": 0
+            },
+            "Static Parallel DAG": {
+              "resolved": false,
+              "completed": 4,
+              "failed": 3,
+              "blocked": 1,
+              "wall_s": 0.02741417894139886,
+              "peak_concurrency": 6,
+              "retries": 0,
+              "wasted_s": 0.019779627211391926,
+              "mutations_applied": 0
+            },
+            "Dynamic Mutable DAG (Dagvora)": {
+              "resolved": true,
+              "completed": 9,
+              "failed": 0,
+              "blocked": 0,
+              "wall_s": 0.04709309805184603,
+              "peak_concurrency": 6,
+              "retries": 0,
+              "wasted_s": 0.0,
+              "mutations_applied": 4
+            }
+          }
+        },
+        {
+          "scenario": "config missing before integration",
+          "kind": "Discovered prerequisite",
+          "planned_tasks": 7,
+          "speedup": 2.34,
+          "runs": {
+            "Sequential Single Agent": {
+              "resolved": true,
+              "completed": 7,
+              "failed": 0,
+              "blocked": 0,
+              "wall_s": 0.10927058896049857,
+              "peak_concurrency": 1,
+              "retries": 0,
+              "wasted_s": 0.0,
+              "mutations_applied": 0
+            },
+            "Static Parallel DAG": {
+              "resolved": false,
+              "completed": 6,
+              "failed": 1,
+              "blocked": 0,
+              "wall_s": 0.034810402896255255,
+              "peak_concurrency": 5,
+              "retries": 0,
+              "wasted_s": 0.007135221268981695,
+              "mutations_applied": 0
+            },
+            "Dynamic Mutable DAG (Dagvora)": {
+              "resolved": true,
+              "completed": 8,
+              "failed": 0,
+              "blocked": 0,
+              "wall_s": 0.04677486792206764,
+              "peak_concurrency": 6,
+              "retries": 0,
+              "wasted_s": 0.0,
+              "mutations_applied": 2
+            }
+          }
+        },
+        {
+          "scenario": "two discoveries by different modules",
+          "kind": "Discovered prerequisite",
+          "planned_tasks": 7,
+          "speedup": 2.4,
+          "runs": {
+            "Sequential Single Agent": {
+              "resolved": true,
+              "completed": 7,
+              "failed": 0,
+              "blocked": 0,
+              "wall_s": 0.12649264093488455,
+              "peak_concurrency": 1,
+              "retries": 0,
+              "wasted_s": 0.0,
+              "mutations_applied": 0
+            },
+            "Static Parallel DAG": {
+              "resolved": false,
+              "completed": 6,
+              "failed": 1,
+              "blocked": 0,
+              "wall_s": 0.03523060493171215,
+              "peak_concurrency": 5,
+              "retries": 0,
+              "wasted_s": 0.00718237878754735,
+              "mutations_applied": 0
+            },
+            "Dynamic Mutable DAG (Dagvora)": {
+              "resolved": true,
+              "completed": 9,
+              "failed": 0,
+              "blocked": 0,
+              "wall_s": 0.05272116977721453,
+              "peak_concurrency": 7,
+              "retries": 0,
+              "wasted_s": 0.0,
+              "mutations_applied": 4
+            }
+          }
+        },
+        {
+          "scenario": "discovery inside a diamond",
+          "kind": "Discovered prerequisite",
+          "planned_tasks": 9,
+          "speedup": 1.99,
+          "runs": {
+            "Sequential Single Agent": {
+              "resolved": true,
+              "completed": 9,
+              "failed": 0,
+              "blocked": 0,
+              "wall_s": 0.14715947257354856,
+              "peak_concurrency": 1,
+              "retries": 0,
+              "wasted_s": 0.0,
+              "mutations_applied": 0
+            },
+            "Static Parallel DAG": {
+              "resolved": false,
+              "completed": 7,
+              "failed": 1,
+              "blocked": 1,
+              "wall_s": 0.057154126930981874,
+              "peak_concurrency": 3,
+              "retries": 0,
+              "wasted_s": 0.007461799308657646,
+              "mutations_applied": 0
+            },
+            "Dynamic Mutable DAG (Dagvora)": {
+              "resolved": true,
+              "completed": 10,
+              "failed": 0,
+              "blocked": 0,
+              "wall_s": 0.07381101883947849,
+              "peak_concurrency": 4,
+              "retries": 0,
+              "wasted_s": 0.0,
+              "mutations_applied": 2
+            }
+          }
+        },
+        {
+          "scenario": "discovery late in a pipeline",
+          "kind": "Discovered prerequisite",
+          "planned_tasks": 10,
+          "speedup": 2.19,
+          "runs": {
+            "Sequential Single Agent": {
+              "resolved": true,
+              "completed": 10,
+              "failed": 0,
+              "blocked": 0,
+              "wall_s": 0.1585097280330956,
+              "peak_concurrency": 1,
+              "retries": 0,
+              "wasted_s": 0.0,
+              "mutations_applied": 0
+            },
+            "Static Parallel DAG": {
+              "resolved": false,
+              "completed": 9,
+              "failed": 1,
+              "blocked": 0,
+              "wall_s": 0.06994043476879597,
+              "peak_concurrency": 2,
+              "retries": 0,
+              "wasted_s": 0.00838194228708744,
+              "mutations_applied": 0
+            },
+            "Dynamic Mutable DAG (Dagvora)": {
+              "resolved": true,
+              "completed": 11,
+              "failed": 0,
+              "blocked": 0,
+              "wall_s": 0.0725165931507945,
+              "peak_concurrency": 3,
+              "retries": 0,
+              "wasted_s": 0.0,
+              "mutations_applied": 2
+            }
+          }
+        },
+        {
+          "scenario": "a discovered task discovers another",
+          "kind": "Discovered prerequisite",
+          "planned_tasks": 10,
+          "speedup": 2.46,
+          "runs": {
+            "Sequential Single Agent": {
+              "resolved": true,
+              "completed": 10,
+              "failed": 0,
+              "blocked": 0,
+              "wall_s": 0.17377189127728343,
+              "peak_concurrency": 1,
+              "retries": 0,
+              "wasted_s": 0.0,
+              "mutations_applied": 0
+            },
+            "Static Parallel DAG": {
+              "resolved": false,
+              "completed": 9,
+              "failed": 1,
+              "blocked": 0,
+              "wall_s": 0.07202511001378298,
+              "peak_concurrency": 2,
+              "retries": 0,
+              "wasted_s": 0.008449462708085775,
+              "mutations_applied": 0
+            },
+            "Dynamic Mutable DAG (Dagvora)": {
+              "resolved": true,
+              "completed": 12,
+              "failed": 0,
+              "blocked": 0,
+              "wall_s": 0.07062212517485023,
+              "peak_concurrency": 4,
+              "retries": 0,
+              "wasted_s": 0.0,
+              "mutations_applied": 4
+            }
+          }
+        },
+        {
+          "scenario": "one flaky module",
+          "kind": "Transient failure",
+          "planned_tasks": 8,
+          "speedup": 2.48,
+          "runs": {
+            "Sequential Single Agent": {
+              "resolved": true,
+              "completed": 8,
+              "failed": 0,
+              "blocked": 0,
+              "wall_s": 0.11534561822190881,
+              "peak_concurrency": 1,
+              "retries": 1,
+              "wasted_s": 0.008191905915737152,
+              "mutations_applied": 0
+            },
+            "Static Parallel DAG": {
+              "resolved": true,
+              "completed": 8,
+              "failed": 0,
+              "blocked": 0,
+              "wall_s": 0.046398064121603966,
+              "peak_concurrency": 6,
+              "retries": 1,
+              "wasted_s": 0.008355727884918451,
+              "mutations_applied": 0
+            },
+            "Dynamic Mutable DAG (Dagvora)": {
+              "resolved": true,
+              "completed": 8,
+              "failed": 0,
+              "blocked": 0,
+              "wall_s": 0.04645822988823056,
+              "peak_concurrency": 6,
+              "retries": 1,
+              "wasted_s": 0.008532252628356218,
+              "mutations_applied": 0
+            }
+          }
+        },
+        {
+          "scenario": "three flaky modules",
+          "kind": "Transient failure",
+          "planned_tasks": 8,
+          "speedup": 2.54,
+          "runs": {
+            "Sequential Single Agent": {
+              "resolved": true,
+              "completed": 8,
+              "failed": 0,
+              "blocked": 0,
+              "wall_s": 0.13943837024271488,
+              "peak_concurrency": 1,
+              "retries": 4,
+              "wasted_s": 0.03175984788686037,
+              "mutations_applied": 0
+            },
+            "Static Parallel DAG": {
+              "resolved": true,
+              "completed": 8,
+              "failed": 0,
+              "blocked": 0,
+              "wall_s": 0.05443375091999769,
+              "peak_concurrency": 6,
+              "retries": 4,
+              "wasted_s": 0.03273644670844078,
+              "mutations_applied": 0
+            },
+            "Dynamic Mutable DAG (Dagvora)": {
+              "resolved": true,
+              "completed": 8,
+              "failed": 0,
+              "blocked": 0,
+              "wall_s": 0.05484557617455721,
+              "peak_concurrency": 6,
+              "retries": 4,
+              "wasted_s": 0.03276442177593708,
+              "mutations_applied": 0
+            }
+          }
+        },
+        {
+          "scenario": "flaky join",
+          "kind": "Transient failure",
+          "planned_tasks": 9,
+          "speedup": 1.54,
+          "runs": {
+            "Sequential Single Agent": {
+              "resolved": true,
+              "completed": 9,
+              "failed": 0,
+              "blocked": 0,
+              "wall_s": 0.13835196755826473,
+              "peak_concurrency": 1,
+              "retries": 2,
+              "wasted_s": 0.016337056178599596,
+              "mutations_applied": 0
+            },
+            "Static Parallel DAG": {
+              "resolved": true,
+              "completed": 9,
+              "failed": 0,
+              "blocked": 0,
+              "wall_s": 0.09049165807664394,
+              "peak_concurrency": 3,
+              "retries": 2,
+              "wasted_s": 0.016385266091674566,
+              "mutations_applied": 0
+            },
+            "Dynamic Mutable DAG (Dagvora)": {
+              "resolved": true,
+              "completed": 9,
+              "failed": 0,
+              "blocked": 0,
+              "wall_s": 0.09002284798771143,
+              "peak_concurrency": 3,
+              "retries": 2,
+              "wasted_s": 0.01637962879613042,
+              "mutations_applied": 0
+            }
+          }
+        },
+        {
+          "scenario": "flaky pipeline step",
+          "kind": "Transient failure",
+          "planned_tasks": 10,
+          "speedup": 1.82,
+          "runs": {
+            "Sequential Single Agent": {
+              "resolved": true,
+              "completed": 10,
+              "failed": 0,
+              "blocked": 0,
+              "wall_s": 0.14661902794614434,
+              "peak_concurrency": 1,
+              "retries": 1,
+              "wasted_s": 0.00819044979289174,
+              "mutations_applied": 0
+            },
+            "Static Parallel DAG": {
+              "resolved": true,
+              "completed": 10,
+              "failed": 0,
+              "blocked": 0,
+              "wall_s": 0.07993607921525836,
+              "peak_concurrency": 2,
+              "retries": 1,
+              "wasted_s": 0.008418105076998472,
+              "mutations_applied": 0
+            },
+            "Dynamic Mutable DAG (Dagvora)": {
+              "resolved": true,
+              "completed": 10,
+              "failed": 0,
+              "blocked": 0,
+              "wall_s": 0.08047457970678806,
+              "peak_concurrency": 2,
+              "retries": 1,
+              "wasted_s": 0.008502406068146229,
+              "mutations_applied": 0
+            }
+          }
+        }
+      ],
+      "elapsed_s": 6.274283555801958
+    },
+    "planner": {
+      "scenario_count": 20,
+      "max_repairs": 3,
+      "initially_valid": 3,
+      "initial_valid_rate_pct": 15.0,
+      "initially_invalid": 17,
+      "recovered": 15,
+      "repair_recovery_rate_pct": 88.2,
+      "mean_attempts": 2.1,
+      "mean_attempts_recovered": 2.07,
+      "exhausted": 2,
+      "invariant_checks": 62,
+      "invariant_violations": 0,
+      "failure_modes": {
+        "Cycle": {
+          "scenarios": 4,
+          "recovered": 4,
+          "mean_attempts": 2
+        },
+        "Missing prerequisite": {
+          "scenarios": 2,
+          "recovered": 2,
+          "mean_attempts": 2
+        },
+        "Duplicate id": {
+          "scenarios": 2,
+          "recovered": 2,
+          "mean_attempts": 2
+        },
+        "Unknown field": {
+          "scenarios": 2,
+          "recovered": 2,
+          "mean_attempts": 2
+        },
+        "Malformed JSON": {
+          "scenarios": 2,
+          "recovered": 2,
+          "mean_attempts": 2
+        },
+        "Started-task edge": {
+          "scenarios": 2,
+          "recovered": 2,
+          "mean_attempts": 2
+        },
+        "Compound": {
+          "scenarios": 1,
+          "recovered": 1,
+          "mean_attempts": 3
+        },
+        "Ignores feedback": {
+          "scenarios": 2,
+          "recovered": 0,
+          "mean_attempts": 4
+        }
+      },
+      "scenarios": [
+        {
+          "scenario": "chain",
+          "failure_mode": null,
+          "initially_valid": true,
+          "applied": true,
+          "attempts": 1,
+          "first_errors": [],
+          "invariant_checks": 2,
+          "invariant_violations": 0
+        },
+        {
+          "scenario": "new work before a pending live task",
+          "failure_mode": null,
+          "initially_valid": true,
+          "applied": true,
+          "attempts": 1,
+          "first_errors": [],
+          "invariant_checks": 2,
+          "invariant_violations": 0
+        },
+        {
+          "scenario": "valid plan inside prose and a code fence",
+          "failure_mode": null,
+          "initially_valid": true,
+          "applied": true,
+          "attempts": 1,
+          "first_errors": [],
+          "invariant_checks": 2,
+          "invariant_violations": 0
+        },
+        {
+          "scenario": "two-task cycle",
+          "failure_mode": "Cycle",
+          "initially_valid": false,
+          "applied": true,
+          "attempts": 2,
+          "first_errors": [
+            "CycleError: dependencies form a cycle: a -> b -> a; remove one of these edges"
+          ],
+          "invariant_checks": 3,
+          "invariant_violations": 0
+        },
+        {
+          "scenario": "three-task cycle",
+          "failure_mode": "Cycle",
+          "initially_valid": false,
+          "applied": true,
+          "attempts": 2,
+          "first_errors": [
+            "CycleError: dependencies form a cycle: b -> c -> a -> b; remove one of these edges"
+          ],
+          "invariant_checks": 3,
+          "invariant_violations": 0
+        },
+        {
+          "scenario": "task depends on itself",
+          "failure_mode": "Cycle",
+          "initially_valid": false,
+          "applied": true,
+          "attempts": 2,
+          "first_errors": [
+            "CycleError: dependencies form a cycle: a -> a; remove one of these edges"
+          ],
+          "invariant_checks": 3,
+          "invariant_violations": 0
+        },
+        {
+          "scenario": "cycle through a live task",
+          "failure_mode": "Cycle",
+          "initially_valid": false,
+          "applied": true,
+          "attempts": 2,
+          "first_errors": [
+            "CycleError: dependencies form a cycle: audit -> release -> audit; remove one of these edges"
+          ],
+          "invariant_checks": 3,
+          "invariant_violations": 0
+        },
+        {
+          "scenario": "unknown prerequisite",
+          "failure_mode": "Missing prerequisite",
+          "initially_valid": false,
+          "applied": true,
+          "attempts": 2,
+          "first_errors": [
+            "MissingTaskError: dependency 'auth' -> 'api' references unknown task 'auth'; add that task to the plan or remove the reference"
+          ],
+          "invariant_checks": 3,
+          "invariant_violations": 0
+        },
+        {
+          "scenario": "edge from an unknown task",
+          "failure_mode": "Missing prerequisite",
+          "initially_valid": false,
+          "applied": true,
+          "attempts": 2,
+          "first_errors": [
+            "MissingTaskError: dependency 'schema' -> 'release' references unknown task 'schema'; add that task to the plan or remove the reference"
+          ],
+          "invariant_checks": 3,
+          "invariant_violations": 0
+        },
+        {
+          "scenario": "same id twice",
+          "failure_mode": "Duplicate id",
+          "initially_valid": false,
+          "applied": true,
+          "attempts": 2,
+          "first_errors": [
+            "DuplicateTaskError: task id 'api' appears more than once in the plan; give each task a unique id"
+          ],
+          "invariant_checks": 3,
+          "invariant_violations": 0
+        },
+        {
+          "scenario": "id of a live task",
+          "failure_mode": "Duplicate id",
+          "initially_valid": false,
+          "applied": true,
+          "attempts": 2,
+          "first_errors": [
+            "DuplicateTaskError: task id 'base' already exists; choose a new id, or reference the existing task without listing it"
+          ],
+          "invariant_checks": 3,
+          "invariant_violations": 0
+        },
+        {
+          "scenario": "depends_on instead of prerequisites",
+          "failure_mode": "Unknown field",
+          "initially_valid": false,
+          "applied": true,
+          "attempts": 2,
+          "first_errors": [
+            "invalid plan at tasks.1.depends_on: Extra inputs are not permitted"
+          ],
+          "invariant_checks": 3,
+          "invariant_violations": 0
+        },
+        {
+          "scenario": "invented priority field",
+          "failure_mode": "Unknown field",
+          "initially_valid": false,
+          "applied": true,
+          "attempts": 2,
+          "first_errors": [
+            "invalid plan at tasks.0.priority: Extra inputs are not permitted",
+            "invalid plan at tasks: Tuple should have at least 1 item after validation, not 0"
+          ],
+          "invariant_checks": 3,
+          "invariant_violations": 0
+        },
+        {
+          "scenario": "truncated json",
+          "failure_mode": "Malformed JSON",
+          "initially_valid": false,
+          "applied": true,
+          "attempts": 2,
+          "first_errors": [
+            "invalid plan at top level: Invalid JSON: EOF while parsing a list at line 1 column 130"
+          ],
+          "invariant_checks": 3,
+          "invariant_violations": 0
+        },
+        {
+          "scenario": "single-quoted json",
+          "failure_mode": "Malformed JSON",
+          "initially_valid": false,
+          "applied": true,
+          "attempts": 2,
+          "first_errors": [
+            "invalid plan at top level: Invalid JSON: key must be a string at line 1 column 2"
+          ],
+          "invariant_checks": 3,
+          "invariant_violations": 0
+        },
+        {
+          "scenario": "prerequisite for a running task",
+          "failure_mode": "Started-task edge",
+          "initially_valid": false,
+          "applied": true,
+          "attempts": 2,
+          "first_errors": [
+            "TaskStartedError: cannot add prerequisite 'lint' to 'active', which is already RUNNING; remove that dependency"
+          ],
+          "invariant_checks": 3,
+          "invariant_violations": 0
+        },
+        {
+          "scenario": "prerequisite for a completed task",
+          "failure_mode": "Started-task edge",
+          "initially_valid": false,
+          "applied": true,
+          "attempts": 2,
+          "first_errors": [
+            "TaskStartedError: cannot add prerequisite 'lint' to 'base', which is already COMPLETED; remove that dependency"
+          ],
+          "invariant_checks": 3,
+          "invariant_violations": 0
+        },
+        {
+          "scenario": "unknown field hides a cycle and a repeated id",
+          "failure_mode": "Compound",
+          "initially_valid": false,
+          "applied": true,
+          "attempts": 3,
+          "first_errors": [
+            "invalid plan at tasks.1.depends_on: Extra inputs are not permitted"
+          ],
+          "invariant_checks": 4,
+          "invariant_violations": 0
+        },
+        {
+          "scenario": "never fixes its cycle",
+          "failure_mode": "Ignores feedback",
+          "initially_valid": false,
+          "applied": false,
+          "attempts": 4,
+          "first_errors": [
+            "CycleError: dependencies form a cycle: b -> c -> a -> b; remove one of these edges"
+          ],
+          "invariant_checks": 5,
+          "invariant_violations": 0
+        },
+        {
+          "scenario": "never writes valid json",
+          "failure_mode": "Ignores feedback",
+          "initially_valid": false,
+          "applied": false,
+          "attempts": 4,
+          "first_errors": [
+            "invalid plan at top level: Invalid JSON: key must be a string at line 1 column 2"
+          ],
+          "invariant_checks": 5,
+          "invariant_violations": 0
+        }
+      ],
+      "elapsed_s": 0.02498295996338129
+    },
+    "worktrees": {
+      "feature_count": 6,
+      "max_concurrency": 6,
+      "simulated_model_s_per_task": 0.03,
+      "median_sequential_task_s": 0.14906429406255484,
+      "sequential_wall_s": 3.8718179860152304,
+      "concurrent_wall_s": 2.493394264485687,
+      "total_speedup": 1.55,
+      "median_speedup": 1.58,
+      "tasks_run": 52,
+      "tasks_verified": 52,
+      "verification_pass_rate_pct": 100.0,
+      "integrations": 12,
+      "integrations_passed": 12,
+      "integration_pass_rate_pct": 100.0,
+      "probe_reads": 52,
+      "probe_collisions": 0,
+      "foreign_files": 0,
+      "features": [
+        {
+          "feature": "auth",
+          "speedup": 1.56,
+          "runs": {
+            "sequential": {
+              "wall_s": 0.7424276759847999,
+              "tasks": 5,
+              "peak_concurrency": 1,
+              "task_s": [
+                0.14030827302485704,
+                0.14348018122836947,
+                0.1401447388343513,
+                0.15708129713311791,
+                0.161053447984159
+              ],
+              "verified": 5,
+              "probe_reads": 5,
+              "probe_collisions": 0,
+              "foreign_files": 0,
+              "integrated": true
+            },
+            "concurrent": {
+              "wall_s": 0.47474418114870787,
+              "tasks": 5,
+              "peak_concurrency": 3,
+              "task_s": [
+                0.15492783766239882,
+                0.14758514892309904,
+                0.15220640134066343,
+                0.16147160809487104,
+                0.15809800289571285
+              ],
+              "verified": 5,
+              "probe_reads": 5,
+              "probe_collisions": 0,
+              "foreign_files": 0,
+              "integrated": true
+            }
+          }
+        },
+        {
+          "feature": "billing",
+          "speedup": 1.3,
+          "runs": {
+            "sequential": {
+              "wall_s": 0.5920671140775084,
+              "tasks": 4,
+              "peak_concurrency": 1,
+              "task_s": [
+                0.140085575170815,
+                0.14207429578527808,
+                0.1578421271406114,
+                0.15179261658340693
+              ],
+              "verified": 4,
+              "probe_reads": 4,
+              "probe_collisions": 0,
+              "foreign_files": 0,
+              "integrated": true
+            },
+            "concurrent": {
+              "wall_s": 0.4558382206596434,
+              "tasks": 4,
+              "peak_concurrency": 2,
+              "task_s": [
+                0.14577729301527143,
+                0.14841311192139983,
+                0.15758034633472562,
+                0.14962185313925147
+              ],
+              "verified": 4,
+              "probe_reads": 4,
+              "probe_collisions": 0,
+              "foreign_files": 0,
+              "integrated": true
+            }
+          }
+        },
+        {
+          "feature": "search",
+          "speedup": 1.3,
+          "runs": {
+            "sequential": {
+              "wall_s": 0.6016730619594455,
+              "tasks": 4,
+              "peak_concurrency": 1,
+              "task_s": [
+                0.14068200904875994,
+                0.1521205399185419,
+                0.14994777739048004,
+                0.1586416340433061
+              ],
+              "verified": 4,
+              "probe_reads": 4,
+              "probe_collisions": 0,
+              "foreign_files": 0,
+              "integrated": true
+            },
+            "concurrent": {
+              "wall_s": 0.46107942005619407,
+              "tasks": 4,
+              "peak_concurrency": 2,
+              "task_s": [
+                0.14100481383502483,
+                0.1580212078988552,
+                0.1624741549603641,
+                0.15736968908458948
+              ],
+              "verified": 4,
+              "probe_reads": 4,
+              "probe_collisions": 0,
+              "foreign_files": 0,
+              "integrated": true
+            }
+          }
+        },
+        {
+          "feature": "reports",
+          "speedup": 1.91,
+          "runs": {
+            "sequential": {
+              "wall_s": 0.5915776677429676,
+              "tasks": 4,
+              "peak_concurrency": 1,
+              "task_s": [
+                0.1412037299014628,
+                0.1519765011034906,
+                0.14901383500546217,
+                0.1491147531196475
+              ],
+              "verified": 4,
+              "probe_reads": 4,
+              "probe_collisions": 0,
+              "foreign_files": 0,
+              "integrated": true
+            },
+            "concurrent": {
+              "wall_s": 0.3092617909424007,
+              "tasks": 4,
+              "peak_concurrency": 3,
+              "task_s": [
+                0.1403856878168881,
+                0.15884415619075298,
+                0.1686605499126017,
+                0.1651429091580212
+              ],
+              "verified": 4,
+              "probe_reads": 4,
+              "probe_collisions": 0,
+              "foreign_files": 0,
+              "integrated": true
+            }
+          }
+        },
+        {
+          "feature": "notifications",
+          "speedup": 1.61,
+          "runs": {
+            "sequential": {
+              "wall_s": 0.751780316233635,
+              "tasks": 5,
+              "peak_concurrency": 1,
+              "task_s": [
+                0.14022333920001984,
+                0.15319551900029182,
+                0.14932384062558413,
+                0.14872580766677856,
+                0.15995988296344876
+              ],
+              "verified": 5,
+              "probe_reads": 5,
+              "probe_collisions": 0,
+              "foreign_files": 0,
+              "integrated": true
+            },
+            "concurrent": {
+              "wall_s": 0.4662771336734295,
+              "tasks": 5,
+              "peak_concurrency": 3,
+              "task_s": [
+                0.14005770673975348,
+                0.15939180180430412,
+                0.1681111748330295,
+                0.1635684259235859,
+                0.16241364693269134
+              ],
+              "verified": 5,
+              "probe_reads": 5,
+              "probe_collisions": 0,
+              "foreign_files": 0,
+              "integrated": true
+            }
+          }
+        },
+        {
+          "feature": "imports",
+          "speedup": 1.82,
+          "runs": {
+            "sequential": {
+              "wall_s": 0.5922921500168741,
+              "tasks": 4,
+              "peak_concurrency": 1,
+              "task_s": [
+                0.14104422414675355,
+                0.14045477798208594,
+                0.14004426123574376,
+                0.17043256107717752
+              ],
+              "verified": 4,
+              "probe_reads": 4,
+              "probe_collisions": 0,
+              "foreign_files": 0,
+              "integrated": true
+            },
+            "concurrent": {
+              "wall_s": 0.3261935180053115,
+              "tasks": 4,
+              "peak_concurrency": 3,
+              "task_s": [
+                0.14696922013536096,
+                0.15184870501980186,
+                0.15673408471047878,
+                0.16923223808407784
+              ],
+              "verified": 4,
+              "probe_reads": 4,
+              "probe_collisions": 0,
+              "foreign_files": 0,
+              "integrated": true
+            }
+          }
+        }
+      ],
+      "elapsed_s": 6.681044097989798
+    },
+    "recovery": {
+      "sizes": {
+        "50": {
+          "trials": 10,
+          "median_ms": 0.7408682722598314,
+          "p95_ms": 1.0538644855841994,
+          "max_events_replayed": 102,
+          "completed_before_crash": 250,
+          "duplicate_executions": 0,
+          "interrupted_tasks_rerun": 38,
+          "runs_finished": 10,
+          "rows": [
+            {
+              "crash_after": 5,
+              "events_replayed": 16,
+              "recovery_ms": 0.4696529358625412,
+              "completed_before_crash": 5,
+              "duplicate_executions": 0,
+              "interrupted_tasks_rerun": 3,
+              "finished": true
+            },
+            {
+              "crash_after": 9,
+              "events_replayed": 28,
+              "recovery_ms": 0.8817971684038639,
+              "completed_before_crash": 9,
+              "duplicate_executions": 0,
+              "interrupted_tasks_rerun": 7,
+              "finished": true
+            },
+            {
+              "crash_after": 14,
+              "events_replayed": 33,
+              "recovery_ms": 0.46335021033883095,
+              "completed_before_crash": 14,
+              "duplicate_executions": 0,
+              "interrupted_tasks_rerun": 2,
+              "finished": true
+            },
+            {
+              "crash_after": 18,
+              "events_replayed": 47,
+              "recovery_ms": 0.8150986395776272,
+              "completed_before_crash": 18,
+              "duplicate_executions": 0,
+              "interrupted_tasks_rerun": 6,
+              "finished": true
+            },
+            {
+              "crash_after": 23,
+              "events_replayed": 52,
+              "recovery_ms": 0.5631968379020691,
+              "completed_before_crash": 23,
+              "duplicate_executions": 0,
+              "interrupted_tasks_rerun": 1,
+              "finished": true
+            },
+            {
+              "crash_after": 27,
+              "events_replayed": 66,
+              "recovery_ms": 0.6626839749515057,
+              "completed_before_crash": 27,
+              "duplicate_executions": 0,
+              "interrupted_tasks_rerun": 5,
+              "finished": true
+            },
+            {
+              "crash_after": 32,
+              "events_replayed": 71,
+              "recovery_ms": 0.6666379049420357,
+              "completed_before_crash": 32,
+              "duplicate_executions": 0,
+              "interrupted_tasks_rerun": 0,
+              "finished": true
+            },
+            {
+              "crash_after": 36,
+              "events_replayed": 85,
+              "recovery_ms": 0.9929900988936424,
+              "completed_before_crash": 36,
+              "duplicate_executions": 0,
+              "interrupted_tasks_rerun": 4,
+              "finished": true
+            },
+            {
+              "crash_after": 41,
+              "events_replayed": 98,
+              "recovery_ms": 0.8473186753690243,
+              "completed_before_crash": 41,
+              "duplicate_executions": 0,
+              "interrupted_tasks_rerun": 7,
+              "finished": true
+            },
+            {
+              "crash_after": 45,
+              "events_replayed": 102,
+              "recovery_ms": 1.1036708019673824,
+              "completed_before_crash": 45,
+              "duplicate_executions": 0,
+              "interrupted_tasks_rerun": 3,
+              "finished": true
+            }
+          ]
+        },
+        "200": {
+          "trials": 10,
+          "median_ms": 2.162041375413537,
+          "p95_ms": 3.159046242944896,
+          "max_events_replayed": 401,
+          "completed_before_crash": 1000,
+          "duplicate_executions": 0,
+          "interrupted_tasks_rerun": 40,
+          "runs_finished": 10,
+          "rows": [
+            {
+              "crash_after": 18,
+              "events_replayed": 47,
+              "recovery_ms": 1.1368803679943085,
+              "completed_before_crash": 18,
+              "duplicate_executions": 0,
+              "interrupted_tasks_rerun": 6,
+              "finished": true
+            },
+            {
+              "crash_after": 36,
+              "events_replayed": 85,
+              "recovery_ms": 1.1354340240359306,
+              "completed_before_crash": 36,
+              "duplicate_executions": 0,
+              "interrupted_tasks_rerun": 4,
+              "finished": true
+            },
+            {
+              "crash_after": 55,
+              "events_replayed": 122,
+              "recovery_ms": 1.5487512573599815,
+              "completed_before_crash": 55,
+              "duplicate_executions": 0,
+              "interrupted_tasks_rerun": 1,
+              "finished": true
+            },
+            {
+              "crash_after": 73,
+              "events_replayed": 168,
+              "recovery_ms": 1.8143621273338795,
+              "completed_before_crash": 73,
+              "duplicate_executions": 0,
+              "interrupted_tasks_rerun": 7,
+              "finished": true
+            },
+            {
+              "crash_after": 91,
+              "events_replayed": 206,
+              "recovery_ms": 2.053836826235056,
+              "completed_before_crash": 91,
+              "duplicate_executions": 0,
+              "interrupted_tasks_rerun": 5,
+              "finished": true
+            },
+            {
+              "crash_after": 109,
+              "events_replayed": 242,
+              "recovery_ms": 2.270245924592018,
+              "completed_before_crash": 109,
+              "duplicate_executions": 0,
+              "interrupted_tasks_rerun": 3,
+              "finished": true
+            },
+            {
+              "crash_after": 127,
+              "events_replayed": 280,
+              "recovery_ms": 2.4833721108734608,
+              "completed_before_crash": 127,
+              "duplicate_executions": 0,
+              "interrupted_tasks_rerun": 1,
+              "finished": true
+            },
+            {
+              "crash_after": 145,
+              "events_replayed": 326,
+              "recovery_ms": 2.8148647397756577,
+              "completed_before_crash": 145,
+              "duplicate_executions": 0,
+              "interrupted_tasks_rerun": 7,
+              "finished": true
+            },
+            {
+              "crash_after": 164,
+              "events_replayed": 363,
+              "recovery_ms": 3.0093290843069553,
+              "completed_before_crash": 164,
+              "duplicate_executions": 0,
+              "interrupted_tasks_rerun": 4,
+              "finished": true
+            },
+            {
+              "crash_after": 182,
+              "events_replayed": 401,
+              "recovery_ms": 3.2815421000123024,
+              "completed_before_crash": 182,
+              "duplicate_executions": 0,
+              "interrupted_tasks_rerun": 2,
+              "finished": true
+            }
+          ]
+        }
+      },
+      "elapsed_s": 0.6958988718688488
+    }
+  }
+}
