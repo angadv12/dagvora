@@ -52,6 +52,25 @@ class ExecutionState:
             )
         self._states[task_id] = to_state
 
+    def reset_to_pending(self, task_id: str) -> None:
+        # for a retry or crash recovery only, so it stays out of
+        # LEGAL_TRANSITIONS; a terminal result is never discarded
+        current = self.state_of(task_id)
+        if current in (TaskState.COMPLETED, TaskState.FAILED):
+            raise InvalidTransitionError(
+                f"cannot reset {task_id} to PENDING: already {current.value}"
+            )
+        self._states[task_id] = TaskState.PENDING
+
+    def forget(self, task_id: str) -> None:
+        # for a graph rollback that removes a task which never started
+        current = self.state_of(task_id)
+        if current not in (TaskState.PENDING, TaskState.READY):
+            raise InvalidTransitionError(
+                f"cannot forget {task_id}: already {current.value}"
+            )
+        del self._states[task_id]
+
     def ids_in(self, state: TaskState) -> set[str]:
         return {
             task_id
