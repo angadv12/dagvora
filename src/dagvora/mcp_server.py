@@ -44,6 +44,33 @@ from .cli import (
 )
 from .exceptions import DagvoraError
 from .graph import TaskGraph
+from .mcp_http import (
+    DEFAULT_HOST,
+    DEFAULT_PATH,
+    DEFAULT_PORT,
+    Calls,
+    StreamableHTTPServer,
+    endpoint_url,
+    is_loopback,
+    normalize_path,
+)
+from .mcp_protocol import (
+    INTERNAL_ERROR,
+    INVALID_PARAMS,
+    INVALID_REQUEST,
+    LEGACY_PROTOCOL_VERSIONS,
+    METHOD_NOT_FOUND,
+    MODERN_PROTOCOL_VERSION,
+    PARSE_ERROR,
+    PROTOCOL_VERSION_KEY,
+    PROTOCOL_VERSIONS,
+    SERVER_INFO_KEY,
+    SERVER_NAME,
+    SERVER_VERSION,
+    encode,
+    error_response,
+    unsupported_version,
+)
 from .models import TaskSpec
 from .observability import RunTelemetry, render_run_tree
 from .persistence import (
@@ -75,32 +102,15 @@ from .worktree import (
 
 _logger = logging.getLogger(__name__)
 
-SERVER_NAME = "dagvora"
-SERVER_VERSION = "0.1.0"
-# stateless: every request names its version in _meta, and there is no handshake
-MODERN_PROTOCOL_VERSION = "2026-07-28"
-# agreed on once, by initialize
-LEGACY_PROTOCOL_VERSIONS = ("2025-11-25", "2025-03-26", "2024-11-05")
-# newest first
-PROTOCOL_VERSIONS = (MODERN_PROTOCOL_VERSION, *LEGACY_PROTOCOL_VERSIONS)
 # offered to a client whose initialize asks for anything else. never the modern
 # version, which such a client cannot speak, and not the newest legacy one, which a
 # client from between the two may refuse
 _FALLBACK_PROTOCOL_VERSION = "2025-03-26"
 
-_PROTOCOL_VERSION_KEY = "io.modelcontextprotocol/protocolVersion"
-_SERVER_INFO_KEY = "io.modelcontextprotocol/serverInfo"
 # results that must say how long they stay fresh. they are the same for everyone and
 # change only when dagvora is updated
 _CACHEABLE_METHODS = frozenset({"server/discover", "tools/list"})
 _CACHE_TTL_MS = 300_000
-
-PARSE_ERROR = -32700
-INVALID_REQUEST = -32600
-METHOD_NOT_FOUND = -32601
-INVALID_PARAMS = -32602
-INTERNAL_ERROR = -32603
-UNSUPPORTED_PROTOCOL_VERSION = -32022
 
 _INSTRUCTIONS = """\
 Dagvora splits a coding goal into a DAG of tasks and has coding agents carry them \
@@ -743,9 +753,8 @@ class _Tool:
 class DagvoraMCPServer:
     def __init__(self, *, backend_factory: BackendFactory | None = None) -> None:
         self._factory = backend_factory or DefaultBackendFactory()
-        # tool calls being answered, by request id, so a client can cancel one
-        self._calls: dict[str | int, asyncio.Task[Any]] = {}
-        self._cancelled: set[str | int] = set()
+        # stdio has one client
+        self._calls = Calls()
         # two schedulers must not work on one run
         self._active_runs: set[tuple[Path, str]] = set()
         tools = (
@@ -817,7 +826,24 @@ class DagvoraMCPServer:
 
     # json-rpc
 
-    async def serve(self, stdin: BinaryIO, stdout: BinaryIO) -> None:
+    async def serve_http(
+        self,
+        host: str = DEFAULT_HOST,
+        port: int = DEFAULT_PORT,
+        path: str = DEFAULT_PATH,
+        *,
+        allowed_origins: Iterable[str] = (),
+        on_start: Callable[[StreamableHTTPServer], None] | None = None,
+    ) -> None:
+        # runs until cancelled, which cancels the calls, whose runs can then be resumed
+        async with StreamableHTTPServer(
+            self, host, port, path, allowed_origins=allowed_origins
+        ) as http:
+            if on_start is not None:
+                on_start(http)
+            await asyncio.Event().wait()
+
+    async def serve_stdio(self, stdin: BinaryIO, stdout: BinaryIO) -> None:
         # returns at the end of stdin, once every call has been answered;
         # cancelling it cancels the calls, whose runs can then be resumed
         loop = asyncio.get_running_loop()
@@ -845,35 +871,38 @@ class DagvoraMCPServer:
         except* BrokenPipeError:
             _logger.warning("the client is gone, so its calls were cancelled")
 
+    serve = serve_stdio
+
     async def _answer(self, line: bytes, stdout: BinaryIO) -> None:
         response = await self.handle_line(line)
         if response is None:
             return
-        # json escapes newlines, so a message is always one line; replace, because
-        # strict parsers refuse a lone surrogate such as one from a file name
-        text = json.dumps(response, ensure_ascii=False)
-        stdout.write(text.encode("utf-8", "replace") + b"\n")
+        stdout.write(encode(response) + b"\n")
         stdout.flush()
 
     async def handle_line(self, line: bytes | str) -> Any:
         try:
             message = json.loads(line)
         except (ValueError, RecursionError) as error:
-            return _error_response(None, PARSE_ERROR, f"parse error: {error}")
+            return error_response(None, PARSE_ERROR, f"parse error: {error}")
         return await self.handle_message(message)
 
-    async def handle_message(self, message: Any) -> Any:
-        # the decoded response, or none when nothing should be sent
+    async def handle_message(self, message: Any, calls: Calls | None = None) -> Any:
+        # the decoded response, or none when nothing should be sent. request ids are
+        # unique only for one client, so each of several needs its own calls
+        calls = self._calls if calls is None else calls
         if not isinstance(message, list):
-            return await self._handle_one(message)
+            return await self._handle_one(message, calls)
         if not message:
-            return _error_response(None, INVALID_REQUEST, "the batch is empty")
-        responses = await asyncio.gather(*map(self._handle_one, message))
+            return error_response(None, INVALID_REQUEST, "the batch is empty")
+        responses = await asyncio.gather(
+            *(self._handle_one(each, calls) for each in message)
+        )
         return [response for response in responses if response is not None] or None
 
-    async def _handle_one(self, message: Any) -> dict[str, Any] | None:
+    async def _handle_one(self, message: Any, calls: Calls) -> dict[str, Any] | None:
         if not isinstance(message, dict):
-            return _error_response(None, INVALID_REQUEST, "not a request object")
+            return error_response(None, INVALID_REQUEST, "not a request object")
         request_id, method = message.get("id"), message.get("method")
         if method is None and message.keys() & {"result", "error"}:
             # a response, although this server never asks the client anything
@@ -883,11 +912,11 @@ class DagvoraMCPServer:
             request_id, bool
         )
         if "id" in message and not valid_id:
-            return _error_response(
+            return error_response(
                 None, INVALID_REQUEST, "id must be a string or an integer"
             )
         if message.get("jsonrpc") != "2.0" or not isinstance(method, str):
-            return _error_response(
+            return error_response(
                 request_id, INVALID_REQUEST, "not a json-rpc 2.0 request"
             )
         params = message.get("params")
@@ -895,35 +924,35 @@ class DagvoraMCPServer:
             params = {}
         if "id" not in message:
             if method == "notifications/cancelled" and isinstance(params, dict):
-                self._cancel(params.get("requestId"))
+                _cancel(calls, params.get("requestId"))
             return None
         try:
             if not isinstance(params, dict):
                 raise _RPCError(INVALID_PARAMS, "params must be an object")
             version = _requested_version(params)
-            result = await self._dispatch(request_id, method, params)
+            result = await self._dispatch(request_id, method, params, calls)
             # initialize is always legacy, and server/discover always modern
             if method == "server/discover" or (
                 version == MODERN_PROTOCOL_VERSION and method != "initialize"
             ):
                 result = _modern_result(method, result)
         except _RPCError as error:
-            return _error_response(request_id, error.code, str(error), error.data)
+            return error_response(request_id, error.code, str(error), error.data)
         except asyncio.CancelledError:
-            if request_id not in self._cancelled:
+            if request_id not in calls.cancelled:
                 raise
             # by the client, which does not expect an answer any more
-            self._cancelled.discard(request_id)
+            calls.cancelled.discard(request_id)
             return None
         except Exception as error:
             _logger.exception("cannot answer %s", method)
-            return _error_response(
+            return error_response(
                 request_id, INTERNAL_ERROR, f"{type(error).__name__}: {error}"
             )
         return {"jsonrpc": "2.0", "id": request_id, "result": result}
 
     async def _dispatch(
-        self, request_id: str | int, method: str, params: dict[str, Any]
+        self, request_id: str | int, method: str, params: dict[str, Any], calls: Calls
     ) -> dict[str, Any]:
         match method:
             case "initialize":
@@ -951,12 +980,12 @@ class DagvoraMCPServer:
             case "tools/list":
                 return {"tools": [tool.describe() for tool in self._tools.values()]}
             case "tools/call":
-                return await self._call_tool(request_id, params)
+                return await self._call_tool(request_id, params, calls)
             case _:
                 raise _RPCError(METHOD_NOT_FOUND, f"method not found: {method}")
 
     async def _call_tool(
-        self, request_id: str | int, params: dict[str, Any]
+        self, request_id: str | int, params: dict[str, Any], calls: Calls
     ) -> dict[str, Any]:
         name, given = params.get("name"), params.get("arguments")
         tool = self._tools.get(name) if isinstance(name, str) else None
@@ -973,7 +1002,7 @@ class DagvoraMCPServer:
             ) from None
         call = asyncio.current_task()
         assert call is not None
-        self._calls[request_id] = call
+        calls.running[request_id] = call
         try:
             payload = await tool.handler(arguments)
         except Exception as error:
@@ -982,7 +1011,7 @@ class DagvoraMCPServer:
                 _logger.exception("%s failed", name)
             payload = {"error": _describe_error(error)}
         finally:
-            self._calls.pop(request_id, None)
+            calls.running.pop(request_id, None)
         return {
             "content": [
                 {
@@ -993,12 +1022,6 @@ class DagvoraMCPServer:
             "structuredContent": payload,
             "isError": "error" in payload,
         }
-
-    def _cancel(self, request_id: Any) -> None:
-        # a call that was answered in the meantime is no longer here
-        if isinstance(request_id, str | int) and request_id in self._calls:
-            self._cancelled.add(request_id)
-            self._calls[request_id].cancel()
 
     # tools
 
@@ -1210,6 +1233,13 @@ class DagvoraMCPServer:
         }
 
 
+def _cancel(calls: Calls, request_id: Any) -> None:
+    # a call that was answered in the meantime is no longer here
+    if isinstance(request_id, str | int) and request_id in calls.running:
+        calls.cancelled.add(request_id)
+        calls.running[request_id].cancel()
+
+
 def _new_run_id() -> str:
     return uuid.uuid4().hex[:12]
 
@@ -1221,19 +1251,15 @@ def _server_info() -> dict[str, Any]:
 def _requested_version(params: dict[str, Any]) -> str | None:
     # what a modern request says about itself; none for a legacy one
     meta = params.get("_meta")
-    if not isinstance(meta, dict) or _PROTOCOL_VERSION_KEY not in meta:
+    if not isinstance(meta, dict) or PROTOCOL_VERSION_KEY not in meta:
         return None
-    version = meta[_PROTOCOL_VERSION_KEY]
+    version = meta[PROTOCOL_VERSION_KEY]
     if not isinstance(version, str):
         raise _RPCError(
-            INVALID_PARAMS, f"_meta.{_PROTOCOL_VERSION_KEY} must be a string"
+            INVALID_PARAMS, f"_meta.{PROTOCOL_VERSION_KEY} must be a string"
         )
     if version not in PROTOCOL_VERSIONS:
-        raise _RPCError(
-            UNSUPPORTED_PROTOCOL_VERSION,
-            "Unsupported protocol version",
-            {"supported": list(PROTOCOL_VERSIONS), "requested": version},
-        )
+        raise _RPCError(*unsupported_version(version))
     return version
 
 
@@ -1241,20 +1267,11 @@ def _modern_result(method: str, result: dict[str, Any]) -> dict[str, Any]:
     modern = {
         "resultType": "complete",
         **result,
-        "_meta": {_SERVER_INFO_KEY: _server_info()},
+        "_meta": {SERVER_INFO_KEY: _server_info()},
     }
     if method in _CACHEABLE_METHODS:
         modern |= {"ttlMs": _CACHE_TTL_MS, "cacheScope": "public"}
     return modern
-
-
-def _error_response(
-    request_id: str | int | None, code: int, message: str, data: Any = None
-) -> dict[str, Any]:
-    error: dict[str, Any] = {"code": code, "message": message}
-    if data is not None:
-        error["data"] = data
-    return {"jsonrpc": "2.0", "id": request_id, "error": error}
 
 
 def _explain(error: ValidationError) -> str:
@@ -1275,8 +1292,51 @@ def _server_command() -> list[str]:
     return [sys.executable, "-m", "dagvora.mcp_server"]
 
 
-def _registration() -> str:
-    command, *args = _server_command()
+def _http_registration(url: str, serve: Sequence[str]) -> str:
+    # claude code ignores a url without a type
+    server = {"type": "http", "url": url, "timeout": _TOOL_TIMEOUT_S * 1000}
+    # as json, because claude mcp add has no flag for the timeout
+    add = shlex.join(
+        [
+            *("claude", "mcp", "add-json", "--scope", "user", SERVER_NAME),
+            json.dumps(server),
+        ]
+    )
+    short_add = shlex.join(
+        [
+            *("claude", "mcp", "add", "--transport", "http", "--scope", "user"),
+            *(SERVER_NAME, url),
+        ]
+    )
+    mcp_json = json.dumps({"mcpServers": {SERVER_NAME: server}}, indent=2)
+    return f"""\
+# Start the server first and keep it running; every client below shares it
+{shlex.join(serve)}
+
+# Claude Code: run this once
+{add}
+# or this, if no run will stay silent for long: it leaves the tool timeout as it is
+{short_add}
+
+# Codex: add this to ~/.codex/config.toml
+[mcp_servers.{SERVER_NAME}]
+url = {json.dumps(url)}
+tool_timeout_sec = {_TOOL_TIMEOUT_S}
+
+# Blob: have it run the command at the top as a service on this computer, and make a
+# plugin on the Customize page with these two files, for sessions on this computer
+# .claude-plugin/plugin.json
+{_plugin_manifest()}
+# .mcp.json
+{mcp_json}
+
+# Without a server to keep running: each client can start its own over stdio.
+# For that setup, add --stdio to this command: dagvora-mcp --stdio --print-config
+"""
+
+
+def _stdio_registration() -> str:
+    command, *args = [*_server_command(), "--stdio"]
     server = {"command": command, "args": args, "timeout": _TOOL_TIMEOUT_S * 1000}
     mcp_json = json.dumps({"mcpServers": {SERVER_NAME: server}}, indent=2)
     add = shlex.join(
@@ -1284,14 +1344,6 @@ def _registration() -> str:
             *("claude", "mcp", "add-json", "--scope", "user", SERVER_NAME),
             json.dumps({"type": "stdio", **server}),
         ]
-    )
-    manifest = json.dumps(
-        {
-            "name": SERVER_NAME,
-            "version": SERVER_VERSION,
-            "description": "Plan and run coding goals as a DAG of parallel agents",
-        },
-        indent=2,
     )
     # a json string or list of strings is also valid toml
     return f"""\
@@ -1310,15 +1362,24 @@ tool_timeout_sec = {_TOOL_TIMEOUT_S}
 # Blob: make a plugin on the Customize page with these two files. The server runs
 # on this computer, so use it in sessions here.
 # .claude-plugin/plugin.json
-{manifest}
+{_plugin_manifest()}
 # .mcp.json
 {mcp_json}
 """
 
 
-async def _serve_until_stopped(
-    server: DagvoraMCPServer, stdin: BinaryIO, stdout: BinaryIO
-) -> None:
+def _plugin_manifest() -> str:
+    return json.dumps(
+        {
+            "name": SERVER_NAME,
+            "version": SERVER_VERSION,
+            "description": "Plan and run coding goals as a DAG of parallel agents",
+        },
+        indent=2,
+    )
+
+
+async def _until_stopped(serving_until_cancelled: Awaitable[None]) -> None:
     serving = asyncio.current_task()
     assert serving is not None
     stopping = False
@@ -1336,30 +1397,141 @@ async def _serve_until_stopped(
     for signum in (signal.SIGINT, signal.SIGTERM):
         loop.add_signal_handler(signum, stop)
     try:
-        await server.serve(stdin, stdout)
+        await serving_until_cancelled
     except asyncio.CancelledError:
         if not stopping:
             raise
         _logger.warning("stopped by a signal")
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def _port(text: str) -> int:
+    port = int(text)
+    if not 0 <= port <= 65535:
+        raise argparse.ArgumentTypeError(f"not a port: {port}")
+    return port
+
+
+def _url_path(text: str) -> str:
+    try:
+        return normalize_path(text)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(str(error)) from None
+
+
+def _parse_command_line(argv: Sequence[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="dagvora-mcp",
-        description="Serve dagvora to an MCP client over stdin and stdout.",
+        description="Serve dagvora to MCP clients, over Streamable HTTP unless told "
+        "otherwise.",
+    )
+    parser.add_argument(
+        "--stdio",
+        action="store_true",
+        help="serve one client over stdin and stdout, for a client that starts the "
+        "server itself",
+    )
+    # none by default, so that a flag given along with --stdio can be noticed
+    http = parser.add_argument_group("Streamable HTTP")
+    http.add_argument("--host", help=f"address to listen on (default: {DEFAULT_HOST})")
+    http.add_argument(
+        "--port",
+        type=_port,
+        help=f"port to listen on, or 0 for any (default: {DEFAULT_PORT})",
+    )
+    http.add_argument(
+        "--path",
+        type=_url_path,
+        help=f"path of the MCP endpoint (default: {DEFAULT_PATH})",
+    )
+    http.add_argument(
+        "--allow-origin",
+        action="append",
+        metavar="ORIGIN",
+        help="also accept requests with this Origin header, such as "
+        "https://example.com; those from localhost always are (repeatable)",
     )
     parser.add_argument(
         "--print-config",
         action="store_true",
         help="show how to register the server in Claude Code, Codex, and Blob",
     )
-    if parser.parse_args(argv).print_config:
-        print(_registration(), end="")
+    options = parser.parse_args(argv)
+    for flag in ("host", "port", "path", "allow_origin"):
+        if options.stdio and getattr(options, flag) is not None:
+            parser.error(f"--{flag.replace('_', '-')} cannot be used with --stdio")
+    if options.host is None:
+        options.host = DEFAULT_HOST
+    if options.port is None:
+        options.port = DEFAULT_PORT
+    options.path = options.path or DEFAULT_PATH
+    return options
+
+
+def _serve_command(options: argparse.Namespace) -> list[str]:
+    # the flags that make a server like the one asked about
+    command = _server_command()
+    for flag, value, default in (
+        ("--host", options.host, DEFAULT_HOST),
+        ("--port", options.port, DEFAULT_PORT),
+        ("--path", options.path, DEFAULT_PATH),
+    ):
+        if value != default:
+            command += [flag, str(value)]
+    for origin in options.allow_origin or ():
+        command += ["--allow-origin", origin]
+    return command
+
+
+def _announce(http: StreamableHTTPServer) -> None:
+    print(
+        f"dagvora-mcp: serving MCP at {http.url}; a client that starts the server "
+        "itself needs --stdio, and --print-config shows how to register either",
+        file=sys.stderr,
+        flush=True,
+    )
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    options = _parse_command_line(argv)
+    if options.print_config:
+        if options.stdio:
+            print(_stdio_registration(), end="")
+        else:
+            url = endpoint_url(options.host, options.port, options.path)
+            print(_http_registration(url, _serve_command(options)), end="")
         return 0
 
     logging.basicConfig(
         stream=sys.stderr, format="dagvora-mcp: %(levelname)s: %(message)s"
     )
+    if options.stdio:
+        _main_stdio()
+        return 0
+    if not is_loopback(options.host):
+        _logger.warning(
+            "anyone who can reach %s can run coding agents on this computer: there is "
+            "no authentication",
+            options.host or "this computer",
+        )
+    serving = DagvoraMCPServer().serve_http(
+        options.host,
+        options.port,
+        options.path,
+        allowed_origins=options.allow_origin or (),
+        on_start=_announce,
+    )
+    try:
+        asyncio.run(_until_stopped(serving))
+    except OSError as error:
+        print(
+            f"dagvora-mcp: cannot listen on {options.host}:{options.port}: {error}",
+            file=sys.stderr,
+        )
+        return 1
+    return 0
+
+
+def _main_stdio() -> None:
     if sys.stdin.isatty():
         print(
             "dagvora-mcp: waiting for an MCP client on stdin; --print-config shows "
@@ -1372,8 +1544,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     stdout = sys.stdout.buffer
     # a stray print anywhere would corrupt the protocol
     with redirect_stdout(sys.stderr):
-        asyncio.run(_serve_until_stopped(DagvoraMCPServer(), stdin, stdout))
-    return 0
+        asyncio.run(_until_stopped(DagvoraMCPServer().serve_stdio(stdin, stdout)))
 
 
 if __name__ == "__main__":

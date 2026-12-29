@@ -3,12 +3,15 @@ import io
 import json
 import logging
 import os
+import re
 import select
 import signal
+import socket
 import subprocess
 import sys
 import tomllib
 from collections.abc import Awaitable, Callable, Iterable, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +24,7 @@ from dagvora.claude_cli import (
     ClaudeCLIPlannerBackend,
 )
 from dagvora.graph import TaskGraph
+from dagvora.mcp_http import _LONG_TOOLS, StreamableHTTPServer
 from dagvora.mcp_server import (
     DagvoraMCPServer,
     DefaultBackendFactory,
@@ -303,7 +307,7 @@ def test_a_batch_is_answered_as_a_batch(server: DagvoraMCPServer) -> None:
 
 _META = "io.modelcontextprotocol/"
 _SERVER_INFO = {f"{_META}serverInfo": {"name": "dagvora", "version": "0.1.0"}}
-_VERSIONS = ["2026-07-28", "2025-11-25", "2025-03-26", "2024-11-05"]
+_VERSIONS = ["2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
 
 
 def _modern(message: dict[str, Any], version: Any = "2026-07-28") -> dict[str, Any]:
@@ -395,7 +399,7 @@ def test_a_failed_modern_tool_call_is_a_complete_result(
     assert response["result"]["_meta"] == _SERVER_INFO
 
 
-@pytest.mark.parametrize("version", ["1900-01-01", "2099-01-01", "2025-06-18", ""])
+@pytest.mark.parametrize("version", ["1900-01-01", "2099-01-01", "2025-06-17", ""])
 @pytest.mark.parametrize(
     "message",
     [
@@ -454,8 +458,9 @@ def test_modern_protocol_errors_keep_their_codes(server: DagvoraMCPServer) -> No
     ("asked", "answered"),
     [
         ("2025-11-25", "2025-11-25"),
-        # neither may be offered a version that it cannot speak
-        ("2025-06-18", "2025-03-26"),
+        # what codex asks for
+        ("2025-06-18", "2025-06-18"),
+        # may not be offered a version that it cannot speak
         ("2026-07-28", "2025-03-26"),
         (["2025-11-25"], "2025-03-26"),
     ],
@@ -521,7 +526,9 @@ def test_the_official_client_can_use_the_server(
 
     async def talk() -> None:
         command = StdioServerParameters(
-            command=sys.executable, args=["-m", "dagvora.mcp_server"], cwd=tmp_path
+            command=sys.executable,
+            args=["-m", "dagvora.mcp_server", "--stdio"],
+            cwd=tmp_path,
         )
         async with Client(command, mode=mode, read_timeout_seconds=30) as client:
             assert client.protocol_version == version
@@ -534,6 +541,34 @@ def test_the_official_client_can_use_the_server(
             assert "no.db" in result.content[0].text
 
     asyncio.run(talk())
+
+
+@pytest.mark.parametrize(
+    ("mode", "version"), [("auto", "2026-07-28"), ("legacy", "2025-11-25")]
+)
+def test_the_official_client_can_use_the_server_over_http(
+    server: DagvoraMCPServer, repo: Path, mode: str, version: str
+) -> None:
+    pytest.importorskip("mcp.client.client", reason="needs the mcp package, 2 or later")
+    from mcp import Client
+
+    async def talk(port: int) -> None:
+        url = f"http://127.0.0.1:{port}/mcp"
+        async with Client(url, mode=mode, read_timeout_seconds=30) as client:
+            assert client.protocol_version == version
+            assert client.server_info.name == "dagvora"
+            assert [tool.name for tool in (await client.list_tools()).tools] == _TOOLS
+            # answered at once, and answered as a stream
+            missing = {"db_path": str(repo / "no.db")}
+            inspected = await client.call_tool("dagvora_inspect", missing)
+            assert inspected.is_error
+            assert "no.db" in inspected.content[0].text
+            goal = {"goal": "x", "repo": str(repo)}
+            ran = await client.call_tool("dagvora_run", goal)
+            assert not ran.is_error
+            assert ran.structured_content["status"] == "completed"
+
+    _over_http(server, talk)
 
 
 # tools
@@ -1264,6 +1299,638 @@ def test_a_cancelled_run_gets_no_answer_and_can_be_resumed(
     assert factory.starts == ["a", "b", "b", "c"]
 
 
+# streamable http
+
+
+@dataclass
+class _Reply:
+    status: int
+    headers: dict[str, str]
+    body: bytes
+
+    @property
+    def json(self) -> Any:
+        assert self.headers["content-type"] == "application/json"
+        return json.loads(self.body)
+
+    @property
+    def event(self) -> Any:
+        # the one message of a stream, which comes last
+        assert self.headers["content-type"] == "text/event-stream"
+        *comments, data, end = self.body.replace(b"\r\n", b"\n").split(b"\n")[:-1]
+        assert end == b""
+        assert set(comments) <= {b":"}
+        assert data.startswith(b"data: ")
+        return json.loads(data[6:])
+
+
+def _over_http(
+    server: DagvoraMCPServer,
+    talk: Callable[[int], Awaitable[None]],
+    **options: Any,
+) -> None:
+    async def run() -> None:
+        async with StreamableHTTPServer(server, port=0, **options) as http:
+            await asyncio.wait_for(talk(http.bound_port), 30)
+
+    asyncio.run(run())
+
+
+def _http_request(
+    message: Any = b"", method: str = "POST", path: str = "/mcp", **headers: str | None
+) -> bytes:
+    # a header given as none is left out
+    body = message if isinstance(message, bytes) else json.dumps(message).encode()
+    fields: dict[str, str | None] = {
+        "Host": "127.0.0.1",
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+        "Content-Length": str(len(body)),
+        **{name.replace("_", "-"): value for name, value in headers.items()},
+    }
+    lines = [f"{name}: {value}" for name, value in fields.items() if value is not None]
+    head = "\r\n".join([f"{method} {path} HTTP/1.1", *lines])
+    return head.encode() + b"\r\n\r\n" + body
+
+
+async def _connect(port: int, data: bytes) -> tuple[Any, Any]:
+    reader, writer = await asyncio.open_connection("127.0.0.1", port)
+    writer.write(data)
+    await writer.drain()
+    return reader, writer
+
+
+def _parse_reply(data: bytes) -> _Reply:
+    head, _, body = data.partition(b"\r\n\r\n")
+    status, *lines = head.decode().split("\r\n")
+    headers = {
+        name.lower(): value for name, value in (line.split(": ", 1) for line in lines)
+    }
+    # there is no next request on the connection
+    assert headers["connection"] == "close"
+    if "content-length" in headers and body:
+        assert int(headers["content-length"]) == len(body)
+    return _Reply(int(status.split()[1]), headers, body)
+
+
+async def _exchange(port: int, data: bytes) -> _Reply:
+    reader, writer = await _connect(port, data)
+    reply = _parse_reply(await reader.read())
+    writer.close()
+    return reply
+
+
+async def _post(port: int, message: Any, **headers: str | None) -> _Reply:
+    return await _exchange(port, _http_request(message, **headers))
+
+
+def _ask_http(server: DagvoraMCPServer, data: bytes, **options: Any) -> _Reply:
+    replies = []
+
+    async def talk(port: int) -> None:
+        replies.append(await _exchange(port, data))
+
+    _over_http(server, talk, **options)
+    return replies[0]
+
+
+def _modern_headers(message: dict[str, Any]) -> dict[str, str]:
+    headers = {
+        "MCP_Protocol_Version": "2026-07-28",
+        "Mcp_Method": message["method"],
+        "Accept": "application/json, text/event-stream",
+    }
+    if "name" in message["params"]:
+        headers["Mcp_Name"] = message["params"]["name"]
+    return headers
+
+
+class _Hold:
+    # work that lasts until it is released or cancelled
+    def __init__(self) -> None:
+        self.started, self.release = asyncio.Event(), asyncio.Event()
+        self.stopped = asyncio.Event()
+
+    async def __call__(self, path: Path, start: int) -> None:
+        self.started.set()
+        try:
+            await self.release.wait()
+        finally:
+            self.stopped.set()
+
+
+def test_health(server: DagvoraMCPServer) -> None:
+    reply = _ask_http(server, _http_request(method="GET", path="/health"), path="x/y")
+    assert reply.status == 200
+    assert reply.json == {
+        "status": "ok",
+        "server": "dagvora",
+        "version": "0.1.0",
+        "endpoint": "/x/y",
+    }
+    head = _ask_http(server, _http_request(method="HEAD", path="/health"))
+    assert (head.status, head.body) == (200, b"")
+    refused = _ask_http(server, _http_request(path="/health"))
+    assert (refused.status, refused.headers["allow"]) == (405, "GET, HEAD")
+
+
+@pytest.mark.parametrize("method", ["GET", "DELETE", "PUT", "OPTIONS"])
+def test_the_endpoint_takes_only_posts(server: DagvoraMCPServer, method: str) -> None:
+    reply = _ask_http(server, _http_request(method=method))
+    assert (reply.status, reply.headers["allow"]) == (405, "POST")
+
+
+@pytest.mark.parametrize("path", ["/", "/mcp/", "/other", "//mcp"])
+def test_an_unknown_path_is_not_found(server: DagvoraMCPServer, path: str) -> None:
+    assert _ask_http(server, _http_request(_message("ping"), path=path)).status == 404
+
+
+@pytest.mark.parametrize("path", ["/mcp?a=1", "http://127.0.0.1/mcp"])
+def test_other_forms_of_the_target_are_understood(
+    server: DagvoraMCPServer, path: str
+) -> None:
+    assert _ask_http(server, _http_request(_message("ping"), path=path)).status == 200
+
+
+@pytest.mark.parametrize(
+    ("origin", "status"),
+    [
+        ("https://evil.example", 403),
+        ("null", 403),
+        ("", 403),
+        ("http://localhost.evil.example", 403),
+        ("http://localhost:3000@evil.example", 403),
+        ("http://127.0.0.1.evil.example", 403),
+        ("http://localhost:3000", 200),
+        ("http://127.0.0.1", 200),
+        ("http://[::1]:8080", 200),
+        ("https://app.example", 200),
+        ("https://app.example:444", 403),
+    ],
+)
+def test_foreign_origins_are_refused(
+    server: DagvoraMCPServer, origin: str, status: int
+) -> None:
+    for request in (
+        _http_request(_message("ping"), Origin=origin),
+        _http_request(method="GET", path="/health", Origin=origin),
+    ):
+        reply = _ask_http(server, request, allowed_origins=["https://App.example/"])
+        assert reply.status == status
+        if status == 403:
+            assert reply.json["error"]["code"] == -32600
+            assert "id" not in reply.json
+
+
+@pytest.mark.parametrize(
+    ("host", "status"),
+    [
+        ("evil.example", 403),
+        ("127.0.0.1.evil.example:80", 403),
+        ("localhost, evil.example", 403),
+        ("0.0.0.0", 403),
+        ("", 403),
+        (None, 400),
+        ("LOCALHOST:1", 200),
+        ("[::1]:8766", 200),
+    ],
+)
+def test_foreign_hosts_are_refused(
+    server: DagvoraMCPServer, host: str | None, status: int
+) -> None:
+    reply = _ask_http(server, _http_request(_message("ping"), Host=host))
+    assert reply.status == status
+
+
+def test_any_host_may_be_named_when_not_bound_to_loopback(
+    server: DagvoraMCPServer,
+) -> None:
+    request = _http_request(_message("ping"), Host="box.example:8766")
+    assert _ask_http(server, request, host="0.0.0.0").status == 200
+
+
+@pytest.mark.parametrize(
+    ("headers", "status"),
+    [
+        ({"Content_Type": "text/plain"}, 415),
+        ({"Content_Type": None}, 415),
+        ({"Content_Type": "application/json; charset=utf-8"}, 200),
+        ({"Accept": "text/html"}, 406),
+        ({"Accept": "application/json;q=0"}, 406),
+        ({"Accept": None}, 200),
+        ({"Accept": "text/html, */*;q=0.1"}, 200),
+        ({"Accept": "text/event-stream"}, 200),
+    ],
+)
+def test_media_types_are_checked(
+    server: DagvoraMCPServer, headers: dict[str, str | None], status: int
+) -> None:
+    reply = _ask_http(server, _http_request(_message("ping"), **headers))
+    assert reply.status == status
+
+
+@pytest.mark.parametrize("body", [b"{not json", b"", b"\xff\xfe", b"[" * 100_000])
+def test_an_unreadable_body_is_a_parse_error(
+    server: DagvoraMCPServer, body: bytes
+) -> None:
+    reply = _ask_http(server, _http_request(body))
+    assert reply.status == 400
+    assert reply.json["error"]["code"] == -32700
+    assert reply.json["id"] is None
+
+
+def _chunked(*chunks: bytes, end: bytes = b"0\r\n\r\n") -> bytes:
+    head = _http_request(Content_Length=None, Transfer_Encoding="chunked")
+    return head + b"".join(b"%x;x=1\r\n%b\r\n" % (len(c), c) for c in chunks) + end
+
+
+def test_a_chunked_body_is_put_together(server: DagvoraMCPServer) -> None:
+    body = json.dumps(_message("ping", "é")).encode()
+    for end in (b"0\r\n\r\n", b"0\r\nTrailer: x\r\n\r\n"):
+        reply = _ask_http(server, _chunked(body[:7], body[7:], end=end))
+        assert (reply.status, reply.json["id"]) == (200, "é")
+
+
+@pytest.mark.parametrize(
+    ("data", "status"),
+    [
+        (b"hello\r\n\r\n", 400),
+        (b"POST /mcp HTTP/2.0\r\n\r\n", 400),
+        (b"POST /mcp HTTP/1.1\r\nHost : localhost\r\n\r\n", 400),
+        (b"POST /mcp HTTP/1.1\r\nHost: localhost\r\n folded\r\n\r\n", 400),
+        (b"POST /mcp HTTP/1.1\r\nX: " + b"x" * 70_000 + b"\r\n\r\n", 431),
+        (_http_request(Content_Length="-1"), 400),
+        (_http_request(Content_Length="2, 2"), 400),
+        (_http_request(b"{}", Transfer_Encoding="chunked"), 400),
+        (_http_request(Content_Length=None, Transfer_Encoding="gzip"), 501),
+        (_chunked(end=b"-5\r\n\r\n"), 400),
+        (_chunked(end=b"2\r\n{}xx0\r\n\r\n"), 400),
+        # larger than allowed, whether or not it says so first
+        (_http_request(b"x" * 101), 413),
+        (_chunked(b"x" * 60, b"x" * 60), 413),
+        # these never arrive in full
+        (b"POST /mcp HT", 408),
+        (_http_request(Content_Length="50"), 408),
+    ],
+)
+def test_broken_requests_are_refused(
+    server: DagvoraMCPServer, data: bytes, status: int
+) -> None:
+    reply = _ask_http(server, data, max_body_bytes=100, request_timeout_s=0.1)
+    assert reply.status == status
+    assert "id" not in reply.json
+
+
+def test_a_refused_upload_still_gets_to_read_why(server: DagvoraMCPServer) -> None:
+    # more than fits in the buffers of the connection, so it is still being sent when
+    # the server has made up its mind
+    reply = _ask_http(server, _http_request(b"x" * 20_000_000))
+    assert reply.status == 413
+
+
+def test_a_client_may_ask_before_it_sends_the_body(server: DagvoraMCPServer) -> None:
+    head, _, body = _http_request(_message("ping"), Expect="100-continue").partition(
+        b"\r\n\r\n"
+    )
+
+    async def talk(port: int) -> None:
+        reader, writer = await _connect(port, head + b"\r\n\r\n")
+        interim = await reader.readuntil(b"\r\n\r\n")
+        assert interim == b"HTTP/1.1 100 Continue\r\n\r\n"
+        writer.write(body)
+        assert _parse_reply(await reader.read()).status == 200
+        writer.close()
+
+    _over_http(server, talk)
+
+
+@pytest.mark.parametrize("version", ["2025-11-25", "2099-01-01"])
+def test_a_version_header_must_match_the_message(
+    server: DagvoraMCPServer, version: str
+) -> None:
+    message = _modern(_message("tools/list", 5))
+    reply = _ask_http(server, _http_request(message, mcp_protocol_version=version))
+    assert (reply.status, reply.json["id"]) == (400, 5)
+    assert reply.json["error"]["code"] == -32020
+    assert "MCP-Protocol-Version" in reply.json["error"]["message"]
+
+
+@pytest.mark.parametrize("in_body", [False, True])
+def test_an_unsupported_version_is_refused_over_http(
+    server: DagvoraMCPServer, in_body: bool
+) -> None:
+    message = _message("tools/list")
+    request = (
+        _http_request(_modern(message, "2099-01-01"))
+        if in_body
+        else _http_request(message, MCP_Protocol_Version="2099-01-01")
+    )
+    reply = _ask_http(server, request)
+    assert reply.status == 400
+    assert reply.json == {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "error": {
+            "code": -32022,
+            "message": "Unsupported protocol version",
+            "data": {"supported": _VERSIONS, "requested": "2099-01-01"},
+        },
+    }
+
+
+@pytest.mark.parametrize(
+    ("headers", "status"),
+    [
+        ({"Mcp_Method": "tools/list"}, 400),
+        ({"Mcp_Name": "dagvora_run"}, 400),
+        ({"Mcp_Name": "=?base64?!?="}, 400),
+        ({"Mcp_Method": "tools/call", "Mcp_Name": "dagvora_inspect"}, 200),
+        ({"Mcp_Name": "=?base64?ZGFndm9yYV9pbnNwZWN0?="}, 200),
+    ],
+)
+def test_mirrored_headers_must_match_the_message(
+    server: DagvoraMCPServer, headers: dict[str, str], status: int
+) -> None:
+    message = _modern(_call_message("dagvora_inspect", db_path="/no.db"))
+    reply = _ask_http(server, _http_request(message, **headers))
+    assert reply.status == status
+    if status == 400:
+        assert reply.json["error"]["code"] == -32020
+
+
+@pytest.mark.parametrize("params", [{}, {"params": None}, {"params": {"_meta": {}}}])
+def test_the_version_header_alone_makes_a_request_modern(
+    server: DagvoraMCPServer, params: dict[str, Any]
+) -> None:
+    message = {"jsonrpc": "2.0", "id": 1, "method": "tools/list", **params}
+    request = _http_request(message, MCP_Protocol_Version="2026-07-28")
+    result = _ask_http(server, request).json["result"]
+    assert result["resultType"] == "complete"
+    assert result["_meta"] == _SERVER_INFO
+
+
+@pytest.mark.parametrize(
+    ("version", "status"), [("2026-07-28", 404), (None, 404), ("2025-06-18", 200)]
+)
+def test_an_unknown_method_over_http(
+    server: DagvoraMCPServer, version: str | None, status: int
+) -> None:
+    # a legacy client would take 404 for the end of its session
+    request = _http_request(_message("resources/list"), MCP_Protocol_Version=version)
+    reply = _ask_http(server, request)
+    assert (reply.status, reply.json["error"]["code"]) == (status, -32601)
+
+
+@pytest.mark.parametrize(
+    ("message", "headers", "status"),
+    [
+        ({"jsonrpc": "2.0", "method": "notifications/initialized"}, {}, 202),
+        ({"jsonrpc": "2.0", "id": 5, "result": {}}, {}, 202),
+        ([{"jsonrpc": "2.0", "method": "notifications/initialized"}], {}, 202),
+        (
+            {"jsonrpc": "2.0", "method": "notifications/initialized"},
+            {"MCP_Protocol_Version": "2099-01-01"},
+            400,
+        ),
+        ({"jsonrpc": "2.0", "id": 1}, {}, 400),
+        (7, {}, 400),
+        ([_message("ping")], {"MCP_Protocol_Version": "2026-07-28"}, 400),
+        ([_message("ping")], {"MCP_Protocol_Version": "2025-03-26"}, 200),
+        (_modern(_message("ping"), 7), {}, 400),
+    ],
+)
+def test_messages_that_are_no_single_request(
+    server: DagvoraMCPServer, message: Any, headers: dict[str, str], status: int
+) -> None:
+    reply = _ask_http(server, _http_request(message, **headers))
+    assert reply.status == status
+    if status == 202:
+        assert reply.body == b""
+
+
+def test_modern_calls_over_http(
+    server: DagvoraMCPServer, factory: _Factory, repo: Path
+) -> None:
+    async def talk(port: int) -> None:
+        async def ask(message: dict[str, Any]) -> _Reply:
+            reply = await _post(port, _modern(message), **_modern_headers(message))
+            assert reply.status == 200
+            assert "mcp-session-id" not in reply.headers
+            return reply
+
+        async def call(name: str, **arguments: Any) -> dict[str, Any]:
+            reply = await ask(_call_message(name, **arguments))
+            response = reply.event if name in _LONG_TOOLS else reply.json
+            assert response["result"]["resultType"] == "complete"
+            payload, is_error = _tool_result(response)
+            assert not is_error, payload
+            return payload
+
+        _assert_discovered((await ask(_message("server/discover"))).json["result"])
+        listed = (await ask(_message("tools/list"))).json["result"]["tools"]
+        assert [tool["name"] for tool in listed] == _TOOLS
+
+        planned = await call("dagvora_plan", goal="Build é ✓", repo=str(repo))
+        assert factory.starts == []
+        seen = await call("dagvora_inspect", **_run_keys(planned))
+        assert seen["status"] == "planned"
+        ran = await call("dagvora_run", goal="x", repo=str(repo), merge_branch="main")
+        assert ran["status"] == "completed"
+        assert {"a.txt", "b.txt", "c.txt"} <= _files(repo, "main")
+
+    _over_http(server, talk)
+
+
+def test_legacy_calls_over_http(server: DagvoraMCPServer, repo: Path) -> None:
+    async def talk(port: int) -> None:
+        asked = _message("initialize", 0, protocolVersion="2025-06-18")
+        opened = await _post(port, asked)
+        assert opened.json["result"]["protocolVersion"] == "2025-06-18"
+        initialized = {"jsonrpc": "2.0", "method": "notifications/initialized"}
+        inspect = _call_message("dagvora_inspect", 2, db_path=str(repo / "no.db"))
+        run = _call_message("dagvora_run", 3, goal="x", repo=str(repo))
+        # neither the version nor the session has to be repeated, nor known
+        for headers in (
+            {},
+            {"MCP_Protocol_Version": "2025-06-18"},
+            {"Mcp_Session_Id": opened.headers["mcp-session-id"]},
+            {"Mcp_Session_Id": "from-before-a-restart"},
+        ):
+            accepted = await _post(port, initialized, **headers)
+            assert (accepted.status, accepted.body) == (202, b"")
+            listed = (await _post(port, _message("tools/list"), **headers)).json
+            assert listed["result"].keys() == {"tools"}
+            assert _tool_result((await _post(port, inspect, **headers)).json)[1]
+        ran = await _post(port, run)
+        assert _tool_result(ran.json)[0]["status"] == "completed"
+
+    _over_http(server, talk)
+
+
+def test_every_streamed_tool_exists() -> None:
+    assert set(_TOOLS) > _LONG_TOOLS
+
+
+def test_a_long_call_is_streamed_and_kept_alive(
+    server: DagvoraMCPServer, factory: _Factory, repo: Path
+) -> None:
+    async def talk(port: int) -> None:
+        hold = factory.work["a"] = _Hold()
+        message = _modern(_call_message("dagvora_run", 7, goal="x", repo=str(repo)))
+        reader, writer = await _connect(
+            port, _http_request(message, **_modern_headers(message))
+        )
+        head = await reader.readuntil(b"\r\n\r\n")
+        # nothing has finished yet, so these came while the call was running
+        comments = await reader.readexactly(9)
+        assert comments == b":\r\n" * 3
+        await hold.started.wait()
+
+        # other clients are served meanwhile, also with the same request id
+        db_path = str(repo / ".dagvora" / "runs.db")
+        inspect = _call_message("dagvora_inspect", 7, db_path=db_path)
+        (run,) = _tool_result((await _post(port, inspect)).json)[0]["runs"]
+        assert run["status"] == "running"
+
+        hold.release.set()
+        reply = _parse_reply(head + comments + await reader.read())
+        writer.close()
+        assert reply.status == 200
+        assert reply.headers["cache-control"] == "no-cache"
+        assert reply.headers["x-accel-buffering"] == "no"
+        assert reply.event["id"] == 7
+        assert _tool_result(reply.event)[0]["status"] == "completed"
+
+    _over_http(server, talk, keep_alive_s=0.02)
+
+
+@pytest.mark.parametrize("accept", ["application/json", "*/*"])
+def test_a_long_call_is_not_streamed_unless_asked_for(
+    server: DagvoraMCPServer, repo: Path, accept: str
+) -> None:
+    message = _call_message("dagvora_plan", goal="x", repo=str(repo))
+    reply = _ask_http(server, _http_request(message, Accept=accept), keep_alive_s=0.001)
+    assert _tool_result(reply.json)[0]["applied"]
+
+
+@pytest.mark.parametrize("accept", ["application/json", "text/event-stream"])
+def test_hanging_up_cancels_the_run_which_can_be_resumed(
+    server: DagvoraMCPServer,
+    factory: _Factory,
+    repo: Path,
+    caplog: pytest.LogCaptureFixture,
+    accept: str,
+) -> None:
+    async def talk(port: int) -> None:
+        hold = factory.work["b"] = _Hold()
+        run = _call_message("dagvora_run", goal="x", repo=str(repo), concurrency=1)
+        _, writer = await _connect(port, _http_request(run, Accept=accept))
+        await hold.started.wait()
+        writer.close()
+        await hold.stopped.wait()
+        assert not hold.release.is_set()
+        del factory.work["b"]
+
+        db_path = str(repo / ".dagvora" / "runs.db")
+        while True:
+            inspect = _call_message("dagvora_inspect", db_path=db_path)
+            (run,) = _tool_result((await _post(port, inspect)).json)[0]["runs"]
+            # the worker has stopped, but its worktree may still be being removed
+            if run["status"] != "running":
+                break
+        assert run["status"] == "unfinished"
+        keys = {"db_path": db_path, "run_id": run["run_id"]}
+        resume = _call_message("dagvora_resume", **keys, repo=str(repo))
+        resumed = _tool_result((await _post(port, resume)).json)[0]
+        assert resumed["status"] == "completed"
+
+    _over_http(server, talk)
+    assert factory.starts == ["a", "b", "b", "c"]
+    assert "a client hung up" in caplog.text
+    assert "exception" not in caplog.text
+
+
+@pytest.mark.parametrize("accept", ["application/json", "text/event-stream"])
+def test_a_legacy_client_cancels_only_its_own_call(
+    server: DagvoraMCPServer, factory: _Factory, repo: Path, accept: str
+) -> None:
+    async def talk(port: int) -> None:
+        hold = factory.work["a"] = _Hold()
+        opened = await _post(port, _message("initialize", 0))
+        session = {"Mcp_Session_Id": opened.headers["mcp-session-id"]}
+        run = _call_message("dagvora_run", 7, goal="x", repo=str(repo))
+        running = asyncio.create_task(_post(port, run, Accept=accept, **session))
+        await hold.started.wait()
+
+        cancel = {
+            "jsonrpc": "2.0",
+            "method": "notifications/cancelled",
+            "params": {"requestId": 7},
+        }
+        other = (await _post(port, _message("initialize", 0))).headers["mcp-session-id"]
+        for headers in ({}, {"Mcp_Session_Id": other}):
+            assert (await _post(port, cancel, **headers)).status == 202
+            assert (await _post(port, _message("ping", 7), **headers)).status == 200
+            assert not hold.stopped.is_set()
+
+        assert (await _post(port, cancel, **session)).status == 202
+        reply = await running
+        assert hold.stopped.is_set()
+        assert reply.body == b""
+
+    _over_http(server, talk)
+
+
+def test_closing_the_server_cancels_calls_and_frees_the_port(
+    server: DagvoraMCPServer, factory: _Factory, repo: Path
+) -> None:
+    async def run() -> None:
+        hold = factory.work["a"] = _Hold()
+        http = StreamableHTTPServer(server, port=0)
+        with pytest.raises(RuntimeError, match="not running"):
+            _ = http.bound_port
+        await http.start()
+        port = http.bound_port
+        assert http.url == f"http://127.0.0.1:{port}/mcp"
+        message = _call_message("dagvora_run", goal="x", repo=str(repo))
+        # the writers are kept, because losing one closes its connection
+        running, running_writer = await _connect(
+            port, _http_request(message, Accept="text/event-stream")
+        )
+        # one that has sent nothing must not hold up the end either
+        idle, idle_writer = await _connect(port, b"")
+        await hold.started.wait()
+        await http.close()
+        assert hold.stopped.is_set()
+        assert b"data:" not in await running.read()
+        assert await idle.read() == b""
+        with pytest.raises(OSError):
+            await asyncio.open_connection("127.0.0.1", port)
+        # closing twice is harmless
+        await http.close()
+        running_writer.close()
+        idle_writer.close()
+
+    asyncio.run(asyncio.wait_for(run(), 30))
+    with SQLiteEventStore(repo / ".dagvora" / "runs.db") as store:
+        (run_id,) = store.list_runs()
+        assert not isinstance(store.load(run_id)[-1], RunFinishedEvent)
+
+
+def test_a_port_check_is_not_an_error(
+    server: DagvoraMCPServer, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def talk(port: int) -> None:
+        reader, writer = await _connect(port, b"")
+        writer.write_eof()
+        assert await reader.read() == b""
+        writer.close()
+        assert (await _post(port, _message("ping"))).status == 200
+
+    _over_http(server, talk)
+    assert caplog.text == ""
+
+
 # backends
 
 
@@ -1381,8 +2048,8 @@ def test_arguments_split_a_command_line() -> None:
 # command line
 
 
-def test_print_config(capsys: pytest.CaptureFixture[str]) -> None:
-    assert mcp_server.main(["--print-config"]) == 0
+def test_print_config_for_stdio(capsys: pytest.CaptureFixture[str]) -> None:
+    assert mcp_server.main(["--stdio", "--print-config"]) == 0
     output = capsys.readouterr().out
     for name in ("Claude Code", "Codex", "Blob"):
         assert f"# {name}" in output
@@ -1394,11 +2061,99 @@ def test_print_config(capsys: pytest.CaptureFixture[str]) -> None:
     # the default of a minute would end every real run
     assert codex["tool_timeout_sec"] >= 3600
     assert Path(codex["command"]).is_absolute()
+    # without it, the client would start an http server and wait forever
+    assert codex["args"][-1] == "--stdio"
+    assert output.count('"--stdio"') == 4
 
 
-def _spawn(cwd: Path, **env: str) -> subprocess.Popen[bytes]:
+def _http_config(
+    capsys: pytest.CaptureFixture[str], *flags: str
+) -> tuple[str, dict[str, Any], dict[str, Any]]:
+    assert mcp_server.main(["--print-config", *flags]) == 0
+    output = capsys.readouterr().out
+    toml = output[output.index("[mcp_servers.dagvora]") :].split("\n\n")[0]
+    plugin = output[output.index("# .mcp.json\n") + 12 :].split("\n\n")[0]
+    return (
+        output,
+        tomllib.loads(toml)["mcp_servers"]["dagvora"],
+        json.loads(plugin)["mcpServers"]["dagvora"],
+    )
+
+
+def test_print_config_describes_http(capsys: pytest.CaptureFixture[str]) -> None:
+    output, codex, plugin = _http_config(capsys)
+    url = "http://127.0.0.1:8766/mcp"
+    for name in ("Claude Code", "Codex", "Blob"):
+        assert f"# {name}" in output
+    assert f"claude mcp add --transport http --scope user dagvora {url}\n" in output
+    assert codex == {"url": url, "tool_timeout_sec": 7200}
+    # without a type, claude code ignores the entry
+    assert plugin == {"type": "http", "url": url, "timeout": 7_200_000}
+    assert f"add-json --scope user dagvora '{json.dumps(plugin)}'\n" in output
+    assert "dagvora-mcp --stdio --print-config" in output
+
+
+def test_print_config_repeats_the_flags(capsys: pytest.CaptureFixture[str]) -> None:
+    flags = ["--host", "0.0.0.0", "--port", "9000", "--path", "/x"]
+    output, codex, plugin = _http_config(capsys, *flags)
+    # a client cannot connect to a wildcard
+    assert codex["url"] == plugin["url"] == "http://127.0.0.1:9000/x"
+    assert f" {' '.join(flags)}\n" in output
+
+
+@pytest.mark.parametrize(
+    ("flags", "message"),
+    [
+        (["--stdio", "--port", "0"], "--port cannot be used with --stdio"),
+        (["--stdio", "--allow-origin", "x"], "--allow-origin cannot be used"),
+        (["--port", "65536"], "not a port"),
+        (["--path", "/health"], "health check"),
+        (["--path", "/a b"], "not a plain url path"),
+    ],
+)
+def test_flags_that_make_no_sense(
+    capsys: pytest.CaptureFixture[str], flags: list[str], message: str
+) -> None:
+    with pytest.raises(SystemExit):
+        mcp_server.main(flags)
+    assert message in capsys.readouterr().err
+
+
+def test_main_serves_http_by_default(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    served = []
+
+    async def serve_http(self: Any, *address: Any, **options: Any) -> None:
+        served.append((address, options["allowed_origins"]))
+
+    monkeypatch.setattr(DagvoraMCPServer, "serve_http", serve_http)
+    assert mcp_server.main([]) == 0
+    assert capsys.readouterr().err == ""
+    flags = ["--host", "0.0.0.0", "--port", "1", "--path", "x"]
+    assert mcp_server.main([*flags, "--allow-origin", "a", "--allow-origin", "b"]) == 0
+    assert served == [
+        (("127.0.0.1", 8766, "/mcp"), ()),
+        (("0.0.0.0", 1, "/x"), ["a", "b"]),
+    ]
+
+
+def test_a_taken_port_is_reported(
+    server: DagvoraMCPServer, tmp_path: Path
+) -> None:
+    async def talk(port: int) -> None:
+        process = await asyncio.to_thread(_spawn, tmp_path, "--port", str(port))
+        output, errors = await asyncio.to_thread(process.communicate, None, 30)
+        assert (process.returncode, output) == (1, b"")
+        assert errors.count(b"\n") == 1
+        assert f"cannot listen on 127.0.0.1:{port}".encode() in errors
+
+    _over_http(server, talk)
+
+
+def _spawn(cwd: Path, *flags: str, **env: str) -> subprocess.Popen[bytes]:
     return subprocess.Popen(
-        [sys.executable, "-m", "dagvora.mcp_server"],
+        [sys.executable, "-m", "dagvora.mcp_server", *flags],
         cwd=cwd,
         env={**os.environ, **env},
         stdin=subprocess.PIPE,
@@ -1414,7 +2169,7 @@ def _read_soon(descriptor: int) -> bytes:
 
 
 def test_main_serves_until_stdin_ends(tmp_path: Path) -> None:
-    process = _spawn(tmp_path)
+    process = _spawn(tmp_path, "--stdio")
     request = json.dumps(_message("ping")).encode() + b"\n"
     output, errors = process.communicate(request, timeout=30)
     assert json.loads(output) == {"jsonrpc": "2.0", "id": 1, "result": {}}
@@ -1422,9 +2177,10 @@ def test_main_serves_until_stdin_ends(tmp_path: Path) -> None:
     assert process.returncode == 0
 
 
+@pytest.mark.parametrize("flags", [["--stdio"], ["--port", "0"]], ids=lambda f: f[0])
 @pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM])
 def test_a_signal_stops_the_server_and_its_workers(
-    tmp_path: Path, repo: Path, signum: signal.Signals
+    tmp_path: Path, repo: Path, signum: signal.Signals, flags: list[str]
 ) -> None:
     # a worker keeps the fifo open for as long as it lives
     fifo, binaries = tmp_path / "fifo", tmp_path / "bin"
@@ -1444,12 +2200,22 @@ def test_a_signal_stops_the_server_and_its_workers(
     )
     claude.chmod(0o755)
 
-    process = _spawn(tmp_path, PATH=f"{binaries}{os.pathsep}{os.environ['PATH']}")
+    path = f"{binaries}{os.pathsep}{os.environ['PATH']}"
+    process = _spawn(tmp_path, *flags, PATH=path)
+    client = None
     try:
-        assert process.stdin is not None
+        assert process.stdin is not None and process.stderr is not None
         message = _call_message("dagvora_run", goal="x", repo=str(repo))
-        process.stdin.write(json.dumps(message).encode() + b"\n")
-        process.stdin.flush()
+        if flags == ["--stdio"]:
+            process.stdin.write(json.dumps(message).encode() + b"\n")
+            process.stdin.flush()
+        else:
+            # the one line that it prints at the start
+            line = process.stderr.readline().decode()
+            url = re.search(r"http://127\.0\.0\.1:(\d+)/mcp", line)
+            assert url is not None, line
+            client = socket.create_connection(("127.0.0.1", int(url[1])), 30)
+            client.sendall(_http_request(message))
         assert _read_soon(worker) == b"ready\n"
         process.send_signal(signum)
         # the end of the fifo, which comes only once the worker is dead
@@ -1457,9 +2223,10 @@ def test_a_signal_stops_the_server_and_its_workers(
         # stdin is still open, so the server is not just at the end of its input
         assert process.wait(timeout=30) == 0
         assert process.stdout is not None and process.stdout.read() == b""
-        assert process.stderr is not None
         assert b"stopped by a signal" in process.stderr.read()
     finally:
+        if client is not None:
+            client.close()
         os.close(worker)
         process.kill()
         process.communicate()
@@ -1479,7 +2246,7 @@ def test_warnings_go_to_stderr(tmp_path: Path) -> None:
         "        logging.getLogger('dagvora.x').warning('odd')\n"
         "        return await super().handle_line(line)\n"
         "mcp_server.DagvoraMCPServer = Noisy\n"
-        "sys.exit(mcp_server.main([]))\n"
+        "sys.exit(mcp_server.main(['--stdio']))\n"
     )
     result = subprocess.run(
         [sys.executable, "-c", script],

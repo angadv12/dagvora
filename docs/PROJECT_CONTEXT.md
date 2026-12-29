@@ -112,11 +112,18 @@ Stage 10, Codex CLI backend & MCP server (`src/dagvora/codex_cli.py`, `src/dagvo
 - `CodexCLIPlannerBackend` and `CodexCLIExecutor` run `codex exec`, with the same proposal file and git handling as the Claude executor. Cost is estimated from token counts with `CODEX_PRICING`; an unlisted model costs 0, so a budget cannot stop it
 - Codex runs with `--ignore-user-config`, which keeps the user's MCP servers and apps away from workers but also drops their chosen model. Codex would then use its own, costlier default, so `dagvora` and `dagvora-mcp` always pass a model, `gpt-6.2-sol` unless told otherwise. The classes in `codex_cli.py` themselves still default to none
 - `--backend codex-cli` works with `dagvora run` and `dagvora resume`. `--sandbox`, `--approve-for-me`, and `--bypass-sandbox` belong to it, and `--permission-mode` to `claude-cli`; a flag of another backend is an error, not ignored. `--sandbox` has no argparse default, so that giving it explicitly can be noticed. The planner is always read-only
-- `dagvora-mcp` serves five tools over stdio: `dagvora_plan`, `dagvora_run`, `dagvora_resume`, `dagvora_inspect`, and `dagvora_rollback`. `--print-config` prints the setup for Claude Code, Codex, and Blob, with a 2-hour tool timeout because Codex's default is one minute. A call that is cancelled or times out leaves a run that `dagvora_resume` continues
+- `dagvora-mcp` serves five tools: `dagvora_plan`, `dagvora_run`, `dagvora_resume`, `dagvora_inspect`, and `dagvora_rollback`, over Streamable HTTP by default and over stdio with `--stdio`. `--print-config` prints the setup for Claude Code, Codex, and Blob, with a 2-hour tool timeout because Codex's default is one minute. A call that is cancelled or times out leaves a run that `dagvora_resume` continues
 - `dagvora-mcp` is a dual-era MCP server. A request whose `_meta` names `2026-07-28` is served statelessly (SEP-2575), and its result carries `resultType`, `serverInfo` in `_meta`, and, for `server/discover` and `tools/list`, the required cache hints. Runs are explicit SQLite handles, `db_path` and `run_id`, never session state (SEP-2567). A request without `_meta` keeps the legacy result shapes
-- `initialize` negotiates only `2025-11-25`, `2025-03-26`, and `2024-11-05`, and answers any other version with `2025-03-26`: a legacy client cannot move up to `2026-07-28`, and one on `2025-06-18` may refuse `2025-11-25`
+- `initialize` negotiates only `2025-11-25`, `2025-06-18` (which Codex asks for), `2025-03-26`, and `2024-11-05`, and answers any other version with `2025-03-26`: a legacy client cannot move up to `2026-07-28`, and an older one may refuse `2025-11-25`
 - Two leniencies towards `2026-07-28` clients: `ping` is still answered although that revision removed it, and a request without the required `clientCapabilities` is served, because no tool needs any
-- While serving, only protocol messages may reach stdout. `dagvora/__init__.py` must not import `mcp_server`, or `python -m dagvora.mcp_server` prints a `RuntimeWarning`
+- The HTTP server (`src/dagvora/mcp_http.py`) is written on `asyncio.start_server`, so pydantic stays the only dependency. `DagvoraMCPServer` knows nothing about HTTP; `src/dagvora/mcp_protocol.py` holds what both need
+- One connection serves one request and is then closed. So whatever the client does to the connection during a call is about that call: hanging up cancels it, in both eras, because no client could come back for the answer. A cancelled run can be resumed
+- `dagvora_plan`, `dagvora_run`, and `dagvora_resume` are answered as an SSE stream when `Accept` names `text/event-stream`, with a comment every 15 seconds to keep the connection open. Everything else is answered as JSON
+- `Origin` must be localhost or given with `--allow-origin`, and `Host` must be loopback when the server is bound to loopback. There are no CORS headers, so a web page still cannot call the server directly, and there is no authentication
+- `MCP-Protocol-Version`, `Mcp-Method`, and `Mcp-Name` must match the message (`-32020` if not). Missing ones are tolerated, although `2026-07-28` requires them, and the version header alone makes a request modern
+- An unknown method is a 404, except for a request whose header names a legacy version. There 404 means that the session has expired, and Codex asks for `resources/list` whether or not a server offers resources
+- `initialize` returns an `Mcp-Session-Id`, which nothing requires or checks. It exists because legacy clients cancel with a separate `notifications/cancelled`, whose request id may be in use by other clients too. Without the session id such a notification is ignored
+- While serving over stdio, only protocol messages may reach stdout. `dagvora/__init__.py` must not import `mcp_server`, or `python -m dagvora.mcp_server` prints a `RuntimeWarning`
 - The MCP tools expose `sandbox` but not `--approve-for-me` or `--bypass-sandbox`
 
 ## Roadmap
@@ -130,6 +137,6 @@ Stage 10, Codex CLI backend & MCP server (`src/dagvora/codex_cli.py`, `src/dagvo
 - Stage 7: retries, timeouts, budgets, SQLite WAL persistence, checkpoint/resume & graph rollback, COMPLETE
 - Stage 8: observability, OpenTelemetry tracing, CLI & empirical benchmarks, COMPLETE
 - Stage 9: Claude Code backend, live terminal view, `dagvora run` & `dagvora resume`, COMPLETE
-- Stage 10: Codex CLI backend & `dagvora-mcp` server, COMPLETE
+- Stage 10: Codex CLI backend & `dagvora-mcp` server (Streamable HTTP and stdio), COMPLETE
 
 Future work: distributed multi-host worker pools (Redis/Postgres backends), OS/container command sandboxing, and live SWE-bench evaluation runs.
