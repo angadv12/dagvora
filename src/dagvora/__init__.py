@@ -1,3 +1,9 @@
+from .claude_cli import (
+    ClaudeCLIError,
+    ClaudeCLIExecutor,
+    ClaudeCLIPlannerBackend,
+    scan_repo_context,
+)
 from .exceptions import (
     CycleError,
     DagvoraError,
@@ -75,6 +81,7 @@ from .scheduler import (
     SchedulerConfig,
 )
 from .state import LEGAL_TRANSITIONS, ExecutionState, TaskState
+from .tui import LiveTerminalUI
 from .worker import (
     AgentBackendError,
     AgentModelBackend,
@@ -113,6 +120,9 @@ __all__ = [
     "AnthropicPlannerBackend",
     "BaseRunEvent",
     "CallablePlannerBackend",
+    "ClaudeCLIError",
+    "ClaudeCLIExecutor",
+    "ClaudeCLIPlannerBackend",
     "CodingAgentExecutor",
     "CommandResult",
     "CommitResult",
@@ -130,6 +140,7 @@ __all__ = [
     "InMemorySpan",
     "InMemoryTracer",
     "InvalidTransitionError",
+    "LiveTerminalUI",
     "MergeConflictError",
     "MissingTaskError",
     "ModelPricing",
@@ -190,4 +201,5 @@ __all__ = [
     "render_run_tree",
     "replay_events",
     "run_process",
+    "scan_repo_context",
 ]

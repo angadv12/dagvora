@@ -377,7 +377,7 @@ class LiveTerminalUI:
         # changes nothing; with max_lines, only part of a tall tree is shown
         columns = _terminal_size()[0]
         states = self.state.snapshot()
-        above = [self._header(states), []]
+        above = [self._header(states, columns), []]
         below = [[], self._summary(states)]
         if self._log:
             below.append([])
@@ -397,25 +397,36 @@ class LiveTerminalUI:
             for text, color in segments
         )
 
-    def _header(self, states: dict[str, TaskState]) -> list[_Segment]:
+    def _header(
+        self, states: dict[str, TaskState], columns: int
+    ) -> list[_Segment]:
         telemetry = self._telemetry
-        running = _count(states, TaskState.RUNNING)
-        parts = [(printable(self._title), _BOLD)]
+        running = f"running {_count(states, TaskState.RUNNING)}/{len(states)}"
+        # each part's text and color, and when to leave it out of a narrow
+        # terminal: lowest first, and never for none
+        parts: list[tuple[str, str, int | None]] = [
+            (printable(self._title), _BOLD, None)
+        ]
         if self._phase:
-            parts.append((printable(self._phase), _CYAN))
+            parts.append((printable(self._phase), _CYAN, None))
         if telemetry.run_id is not None:
-            parts.append((f"run {printable(telemetry.run_id[:8])}", ""))
-            parts.append((f"v{telemetry.graph_version}", ""))
-        parts.append((f"elapsed {_format_clock(self._elapsed_s())}", ""))
-        parts.append((f"running {running}/{len(states)}", ""))
+            parts.append((f"run {printable(telemetry.run_id[:8])}", "", 1))
+            parts.append((f"v{telemetry.graph_version}", "", 0))
+        parts.append((f"elapsed {_format_clock(self._elapsed_s())}", "", None))
+        # the summary line has the running count too
+        parts.append((running, "", 2))
         if (usage := telemetry.usage) is not None:
             if tokens := usage.input_tokens + usage.output_tokens:
-                parts.append((f"{_format_count(tokens)} tok", ""))
+                parts.append((f"{_format_count(tokens)} tok", "", None))
             if usage.cost_usd:
-                parts.append((f"${usage.cost_usd:.2f}", ""))
-        segments = [parts[0]]
-        for part in parts[1:]:
-            segments += [(" · ", _DIM), part]
+                parts.append((f"${usage.cost_usd:.2f}", "", None))
+        for rank in range(3):
+            if _width(" · ".join(text for text, _, _ in parts)) <= columns:
+                break
+            parts = [part for part in parts if part[2] != rank]
+        segments: list[_Segment] = [parts[0][:2]]
+        for text, color, _ in parts[1:]:
+            segments += [(" · ", _DIM), (text, color)]
         return segments
 
     def _summary(self, states: dict[str, TaskState]) -> list[_Segment]:

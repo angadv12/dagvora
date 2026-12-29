@@ -70,7 +70,7 @@ With default settings (`SchedulerConfig()`), a failed task is not retried or can
 
 ## Current state
 
-Stages 1 through 8 are complete.
+Stages 1 through 9 are complete.
 
 Stages 1–4 (V1 core) remain intact and backward-compatible:
 - Stage 1: graph core (`models.py`, `graph.py`) — COMPLETE
@@ -99,6 +99,15 @@ Stage 8, observability, CLI & empirical benchmarks (`src/dagvora/observability.p
 - `dagvora` CLI (`demo`, `inspect`, `bench`)
 - Reproducible 4-suite benchmark harness (`benchmarks/run_benchmarks.py`) generating `benchmarks/BENCHMARKS.md` and `benchmarks/results.json`
 
+Stage 9, Claude Code backend, live view & end-user CLI (`src/dagvora/claude_cli.py`, `src/dagvora/tui.py`, `src/dagvora/cli.py`):
+- `ClaudeCLIPlannerBackend` and `ClaudeCLIExecutor` run the `claude` command, so a Claude subscription is enough. Workers propose graph changes by writing `.dagvora-proposals.json`, which the executor turns into `ProposalHandle` calls. `scan_repo_context` summarizes the tracked files for the planner
+- `LiveTerminalUI` is an observer that draws the DAG from events alone, so a resumed run looks like a fresh one once `load_events` has the stored log. Without a terminal it prints one line per event. While it is active nothing else may write to stdout, so the CLI also routes `dagvora` log warnings through it. A narrow header drops the version, run id, and running count before the usage
+- `dagvora run` pins `HEAD` once and uses one run id for the event log, worktrees, and branches. It checks everything it can (repository, target branch, flags) before the planner costs anything
+- `dagvora resume` continues a run that was interrupted, ran out of budget, was only planned, or ended with failed tasks. A run whose tasks all completed is left alone, except that `--merge` still merges it, which is also how to continue after a merge conflict
+- `--merge` runs only after a run with no failed or blocked tasks, one task branch at a time in topological order. Each merge advances the target, so a conflict leaves the earlier ones in place. The merged result is not verified again
+- `Scheduler.retry_failed()` returns failed tasks to `PENDING` with a fresh set of attempts, and is the only way out of `FAILED`. The log has no event for it: a dispatch of a failed task records it, so a crash before that dispatch leaves the task failed
+- `--max-budget-usd` counts the workers of one invocation. Planning is shown in the usage but not counted, and a resumed run starts from zero
+
 ## Roadmap
 
 - Stage 1: graph core, COMPLETE
@@ -109,5 +118,6 @@ Stage 8, observability, CLI & empirical benchmarks (`src/dagvora/observability.p
 - Stage 6: isolated git-worktree coding-agent workers, COMPLETE
 - Stage 7: retries, timeouts, budgets, SQLite WAL persistence, checkpoint/resume & graph rollback, COMPLETE
 - Stage 8: observability, OpenTelemetry tracing, CLI & empirical benchmarks, COMPLETE
+- Stage 9: Claude Code backend, live terminal view, `dagvora run` & `dagvora resume`, COMPLETE
 
 Future work: distributed multi-host worker pools (Redis/Postgres backends), OS/container command sandboxing, and live SWE-bench evaluation runs.

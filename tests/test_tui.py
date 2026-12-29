@@ -956,3 +956,22 @@ def test_loaded_events_carry_over_into_a_resumed_run() -> None:
     assert "Done 4/4" in ui.render_frame()
     # an attempt that a crash cut off is not a retry
     assert "Retries 0" in ui.render_frame()
+
+
+def test_a_narrow_header_keeps_the_usage(monkeypatch: pytest.MonkeyPatch) -> None:
+    ui, feed, _ = _live()
+    ui.set_phase("Running DAG...")
+    ui.set_usage(input_tokens=12_400, cost_usd=0.08)
+    feed.start("a")
+    ends = {}
+    for columns in (100, 90, 80, 70):
+        _resize(monkeypatch, columns, 30)
+        ends[columns] = _sections(ui)[0][0].partition("DAG... · ")[2]
+
+    usage = "12.4k tok · $0.08"
+    assert ends == {
+        100: f"run 01234567 · v0 · elapsed 00:00.0 · running 0/1 · {usage}",
+        90: f"elapsed 00:00.0 · running 0/1 · {usage}",
+        80: f"elapsed 00:00.0 · running 0/1 · {usage}",
+        70: f"elapsed 00:00.0 · {usage}",
+    }
