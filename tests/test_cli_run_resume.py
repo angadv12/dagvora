@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 
 import dagvora
-from dagvora import claude_cli, cli, planner, worker
+from dagvora import claude_cli, cli, codex_cli, planner, worker
 from dagvora.persistence import (
     RunEvent,
     RunFinishedEvent,
@@ -90,6 +90,38 @@ class _Claude:
         return CommandResult(tuple(argv), 0, json.dumps(body), "")
 
 
+class _Codex(_Claude):
+    # the same for the codex process
+    async def __call__(
+        self,
+        argv: Sequence[str],
+        *,
+        cwd: Path | None,
+        stdin_text: str,
+        timeout_s: float,
+    ) -> CommandResult:
+        assert cwd is not None
+        if "--output-schema" in argv:
+            self.planner_argv.append(tuple(argv))
+            return self._say(argv, json.dumps(self.plan))
+        self.worker_argv.append(tuple(argv))
+        task_id = cwd.name
+        self.starts.append(task_id)
+        (cwd / f"{task_id}.txt").write_text(task_id)
+        if task_id in self.work:
+            self.work[task_id](cwd, self.starts.count(task_id))
+        return self._say(argv, "done")
+
+    def _say(self, argv: Sequence[str], text: str) -> CommandResult:
+        # a million fresh tokens, so the cost is the model's input price
+        usage = {"input_tokens": 1_000_000, "output_tokens": 0}
+        events = (
+            {"type": "item.completed", "item": {"type": "agent_message", "text": text}},
+            {"type": "turn.completed", "usage": usage},
+        )
+        return CommandResult(tuple(argv), 0, "\n".join(map(json.dumps, events)), "")
+
+
 @pytest.fixture(autouse=True)
 def isolated_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     config = tmp_path / "global.gitconfig"
@@ -103,6 +135,13 @@ def isolated_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
 def claude(monkeypatch: pytest.MonkeyPatch) -> _Claude:
     fake = _Claude()
     monkeypatch.setattr(claude_cli, "_run_claude", fake)
+    return fake
+
+
+@pytest.fixture
+def codex(monkeypatch: pytest.MonkeyPatch) -> _Codex:
+    fake = _Codex()
+    monkeypatch.setattr(codex_cli, "_run_codex", fake)
     return fake
 
 
@@ -131,6 +170,10 @@ def _printed_command(output: str) -> list[str]:
     # what someone who pastes the printed command would run
     (line,) = re.findall(r"dagvora (resume .*)", output)
     return shlex.split(line)
+
+
+def _after(argv: Sequence[str], flag: str) -> str:
+    return argv[argv.index(flag) + 1]
 
 
 def _fail(path: Path, start: int) -> None:
@@ -622,6 +665,216 @@ def test_run_and_resume_with_the_anthropic_backend(
     assert "a has nothing new to merge" in capsys.readouterr().out
 
 
+# the codex backend
+
+_CODEX = ("--backend", "codex-cli")
+_BYPASS = "--dangerously-bypass-approvals-and-sandbox"
+
+
+def test_run_with_the_codex_backend_uses_its_defaults(
+    codex: _Codex,
+    repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # it matters only to claude
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "key")
+    assert _run(repo, *_CODEX, "--merge", "main") == 0
+    assert "warning" not in capsys.readouterr().out
+
+    assert sorted(codex.starts) == ["a", "b", "c"]
+    assert _files(repo, "main") == {"base.txt", "a.txt", "b.txt", "c.txt"}
+    for argv in (*codex.planner_argv, *codex.worker_argv):
+        # without a model codex would pick a costlier one
+        assert _after(argv, "-m") == "gpt-6.2-sol"
+        assert "--effort" not in argv
+    assert _after(codex.planner_argv[0], "--sandbox") == "read-only"
+    assert _after(codex.worker_argv[0], "--sandbox") == "workspace-write"
+
+
+def test_run_passes_models_and_effort_to_codex(codex: _Codex, repo: Path) -> None:
+    flags = ["--model", "gpt-6-luna", "--planner-model", "gpt-6.3-astra"]
+    assert _run(repo, *_CODEX, *flags, "--effort", "high") == 0
+
+    (planning,), working = codex.planner_argv, codex.worker_argv[0]
+    assert _after(planning, "-m") == "gpt-6.3-astra"
+    assert _after(working, "-m") == "gpt-6-luna"
+    assert _after(planning, "--effort") == _after(working, "--effort") == "high"
+
+
+def test_the_codex_planner_uses_the_model_of_the_workers(
+    codex: _Codex, repo: Path
+) -> None:
+    assert _run(repo, *_CODEX, "--model", "gpt-6-luna", "--plan-only") == 0
+    assert _after(codex.planner_argv[0], "-m") == "gpt-6-luna"
+
+
+@pytest.mark.parametrize(
+    ("flags", "expected"),
+    [
+        (["--sandbox", "read-only"], ["--sandbox", "read-only"]),
+        (["--sandbox", "danger-full-access"], ["--sandbox", "danger-full-access"]),
+        (["--approve-for-me"], ["--approve-for-me"]),
+        (["--approve-for-me", "--sandbox", "workspace-write"], ["--approve-for-me"]),
+        (["--bypass-sandbox"], [_BYPASS]),
+        (["--bypass-sandbox", "--sandbox", "danger-full-access"], [_BYPASS]),
+    ],
+)
+def test_run_passes_the_sandbox_to_codex_workers(
+    codex: _Codex, repo: Path, flags: list[str], expected: list[str]
+) -> None:
+    assert _run(repo, *_CODEX, *flags) == 0
+    options = {"--sandbox", "--approve-for-me", _BYPASS}
+    for argv in codex.worker_argv:
+        assert options.intersection(argv) == {expected[0]}
+        start = argv.index(expected[0])
+        assert list(argv[start : start + len(expected)]) == expected
+    # planning never needs more than to read
+    assert _after(codex.planner_argv[0], "--sandbox") == "read-only"
+
+
+@pytest.mark.parametrize(
+    ("flags", "message"),
+    [
+        (["--sandbox", "read-only"], "--sandbox works only with"),
+        # also when it is what codex-cli would use anyway
+        (["--sandbox", "workspace-write"], "--sandbox works only with"),
+        (["--approve-for-me"], "--approve-for-me works only with"),
+        (["--bypass-sandbox"], "--bypass-sandbox works only with"),
+    ],
+)
+@pytest.mark.parametrize("backend", ["claude-cli", "anthropic"])
+def test_codex_flags_need_the_codex_backend(
+    claude: _Claude,
+    repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    backend: str,
+    flags: list[str],
+    message: str,
+) -> None:
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "key")
+    assert _run(repo, "--backend", backend, *flags) == 1
+    assert f"{message} --backend codex-cli" in capsys.readouterr().err
+    assert claude.planner_argv == []
+    assert not (repo / ".dagvora").exists()
+
+
+@pytest.mark.parametrize("backend", ["codex-cli", "anthropic"])
+def test_the_permission_mode_needs_the_claude_backend(
+    codex: _Codex,
+    repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    backend: str,
+) -> None:
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "key")
+    assert _run(repo, "--backend", backend, "--permission-mode", "auto") == 1
+    error = capsys.readouterr().err
+    assert "--permission-mode works only with --backend claude-cli" in error
+    assert codex.planner_argv == []
+
+
+@pytest.mark.parametrize(
+    ("flags", "message"),
+    [
+        (["--approve-for-me", "--bypass-sandbox"], "exclude each other"),
+        (["--approve-for-me", "--sandbox", "read-only"], "with --sandbox read-only"),
+        (
+            ["--approve-for-me", "--sandbox", "danger-full-access"],
+            "with --sandbox danger-full-access",
+        ),
+        (["--bypass-sandbox", "--sandbox", "read-only"], "would undo"),
+    ],
+)
+def test_run_rejects_codex_flags_that_contradict_each_other(
+    codex: _Codex,
+    repo: Path,
+    capsys: pytest.CaptureFixture[str],
+    flags: list[str],
+    message: str,
+) -> None:
+    assert _run(repo, *_CODEX, *flags) == 1
+    assert message in capsys.readouterr().err
+    assert codex.planner_argv == []
+    assert not (repo / ".dagvora").exists()
+
+
+def test_run_rejects_an_unknown_sandbox(
+    codex: _Codex, repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit) as exited:
+        _run(repo, *_CODEX, "--sandbox", "none")
+    assert exited.value.code == 2
+    assert "argument --sandbox" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "flags",
+    [
+        [],
+        ["--sandbox", "danger-full-access"],
+        ["--approve-for-me"],
+        ["--bypass-sandbox"],
+        ["--model", "gpt-6-luna", "--effort", "low"],
+    ],
+)
+def test_the_printed_command_resumes_with_the_codex_flags(
+    codex: _Codex, repo: Path, capsys: pytest.CaptureFixture[str], flags: list[str]
+) -> None:
+    codex.work["a"] = _fail
+    assert _run(repo, *_CODEX, *flags, "--retries", "0", "--merge", "main") == 1
+    command = _printed_command(capsys.readouterr().out)
+    assert command[5:] == [
+        *_CODEX,
+        *flags,
+        *("--retries", "0", "--merge", "main", "--no-tui"),
+    ]
+
+    del codex.work["a"]
+    assert cli.main(command) == 0
+    assert codex.starts[:2] == ["a", "a"]
+    # the resumed worker is started exactly like the first one
+    first, second = (argv[: argv.index("-C")] for argv in codex.worker_argv[:2])
+    assert first == second
+    assert _files(repo, "main") == {"base.txt", "a.txt", "b.txt", "c.txt"}
+
+
+def test_a_run_can_change_to_the_codex_backend(
+    claude: _Claude, codex: _Codex, repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    claude.work["b"] = _fail
+    assert _run(repo, "--retries", "0", "--concurrency", "1") == 1
+    command = _printed_command(capsys.readouterr().out)
+    assert sorted(claude.starts) == ["a", "b", "c"]
+
+    assert cli.main([*command, *_CODEX, "--merge", "main"]) == 0
+    assert codex.starts == ["b"]
+    assert _after(codex.worker_argv[0], "-m") == "gpt-6.2-sol"
+    assert _files(repo, "main") == {"base.txt", "a.txt", "b.txt", "c.txt"}
+
+
+def test_resume_checks_the_codex_flags(
+    codex: _Codex, repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _run(repo, *_CODEX, "--plan-only") == 0
+    command = _printed_command(capsys.readouterr().out)
+    assert cli.main([*command, "--approve-for-me", "--bypass-sandbox"]) == 1
+    assert "exclude each other" in capsys.readouterr().err
+    assert cli.main([*command, "--backend", "claude-cli", "--approve-for-me"]) == 1
+    assert "works only with --backend codex-cli" in capsys.readouterr().err
+    assert codex.starts == []
+
+
+def test_the_budget_counts_what_codex_workers_cost(
+    codex: _Codex, repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # each task costs $2, so the second one exceeds the budget
+    assert _run(repo, *_CODEX, "--concurrency", "1", "--max-budget-usd", "3") == 1
+    assert "The budget ran out" in capsys.readouterr().out
+    assert codex.starts == ["a", "b"]
+
+
 # demo and exports
 
 
@@ -676,3 +929,29 @@ def test_the_package_exports_the_claude_cli_and_live_view() -> None:
     )
     assert {item.__name__ for item in exported} <= set(dagvora.__all__)
     assert all(hasattr(dagvora, name) for name in dagvora.__all__)
+
+
+def test_the_package_exports_the_codex_cli() -> None:
+    names = {
+        "CODEX_PRICING",
+        "SANDBOX_MODES",
+        "CodexCLIError",
+        "CodexCLIExecutor",
+        "CodexCLIPlannerBackend",
+        "CodexOutput",
+        "parse_codex_jsonl",
+    }
+    assert names <= set(dagvora.__all__)
+    for name in names:
+        assert getattr(dagvora, name) is getattr(codex_cli, name)
+
+
+def test_the_mcp_module_starts_without_a_warning() -> None:
+    # importing it from the package would make python warn on stderr
+    completed = subprocess.run(
+        (sys.executable, "-m", "dagvora.mcp_server", "--print-config"),
+        capture_output=True,
+        text=True,
+    )
+    assert completed.returncode == 0
+    assert completed.stderr == ""

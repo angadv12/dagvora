@@ -33,6 +33,7 @@ from .claude_cli import (
     scan_repo_context,
 )
 from .cli import (
+    _DEFAULT_CODEX_MODEL,
     _MAX_AGENT_TURNS,
     _AnthropicExecutor,
     _check_event_log,
@@ -129,7 +130,9 @@ class _BackendArguments(_Arguments):
         "the Anthropic API, which needs ANTHROPIC_API_KEY.",
     )
     model: str | None = Field(
-        None, description="Model name for the backend. Omit for its default."
+        None,
+        description="Model name for the backend. Default: sonnet, "
+        f"{_DEFAULT_CODEX_MODEL} with codex-cli, or claude-sonnet-5-6 with anthropic.",
     )
     effort: str | None = Field(
         None,
@@ -334,7 +337,9 @@ class DefaultBackendFactory:
             "cwd": repo,
         }
         if arguments.backend == "codex-cli":
-            return _load_codex().CodexCLIPlannerBackend(model=model, **options)
+            return _load_codex().CodexCLIPlannerBackend(
+                model=model or _DEFAULT_CODEX_MODEL, **options
+            )
         return ClaudeCLIPlannerBackend(model=model or "sonnet", **options)
 
     def create_executor(
@@ -362,7 +367,7 @@ class DefaultBackendFactory:
             return _load_codex().CodexCLIExecutor(
                 worktrees,
                 graph,
-                model=arguments.model,
+                model=arguments.model or _DEFAULT_CODEX_MODEL,
                 sandbox=arguments.sandbox,
                 **options,
             )

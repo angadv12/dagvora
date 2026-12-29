@@ -1085,11 +1085,19 @@ def test_codex_backend_is_loaded_when_asked_for(
     monkeypatch.setitem(sys.modules, "dagvora.codex_cli", Codex())  # type: ignore[arg-type]
     _create(tmp_path, repo, backend="codex-cli", effort="high", sandbox="read-only")
     assert calls == [
-        ("planner", {"model": None, "effort": "high", "timeout_s": 600.0, "cwd": repo}),
+        (
+            "planner",
+            {
+                "model": "gpt-6.2-sol",
+                "effort": "high",
+                "timeout_s": 600.0,
+                "cwd": repo,
+            },
+        ),
         (
             "executor",
             {
-                "model": None,
+                "model": "gpt-6.2-sol",
                 "effort": "high",
                 "sandbox": "read-only",
                 "base_ref": "HEAD",
@@ -1099,6 +1107,14 @@ def test_codex_backend_is_loaded_when_asked_for(
             },
         ),
     ]
+
+
+def test_codex_backend_prefers_a_given_model(tmp_path: Path, repo: Path) -> None:
+    chosen = {"model": "gpt-6-luna", "planner_model": "gpt-6.3-astra"}
+    planner, executor = _create(tmp_path, repo, backend="codex-cli", **chosen)
+    assert (planner._model, executor._model) == ("gpt-6.3-astra", "gpt-6-luna")
+    planner, executor = _create(tmp_path, repo, backend="codex-cli", model="gpt-6-luna")
+    assert (planner._model, executor._model) == ("gpt-6-luna", "gpt-6-luna")
 
 
 def test_a_missing_codex_backend_is_a_tool_error(
