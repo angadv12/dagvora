@@ -25,6 +25,7 @@ from .claude_cli import (
     ClaudeCLIPlannerBackend,
     scan_repo_context,
 )
+from .codex_cli import SANDBOX_MODES, CodexCLIExecutor, CodexCLIPlannerBackend
 from .exceptions import DagvoraError
 from .graph import TaskGraph
 from .models import TaskSpec
@@ -64,6 +65,11 @@ _LIVE_DEMO_SLOWDOWN = 50
 # the executor's own default suits small tasks; here time and budget also bound
 # a worker
 _MAX_AGENT_TURNS = 50
+# always passed, because codex runs without the user's config, and then its own
+# default is a model that costs four times as much
+_DEFAULT_CODEX_MODEL = "gpt-6.2-sol"
+_DEFAULT_PERMISSION_MODE = "acceptEdits"
+_DEFAULT_SANDBOX = "workspace-write"
 _INTERRUPTED = 130
 
 
@@ -308,7 +314,7 @@ class _AnthropicExecutor(CodingAgentExecutor):
         return self._total_usage.cost_usd
 
 
-_CLIExecutor = ClaudeCLIExecutor | _AnthropicExecutor
+_CLIExecutor = ClaudeCLIExecutor | CodexCLIExecutor | _AnthropicExecutor
 
 
 def _build_planner(options: argparse.Namespace, repo: Path) -> PlannerBackend:
@@ -316,6 +322,13 @@ def _build_planner(options: argparse.Namespace, repo: Path) -> PlannerBackend:
     if options.backend == "anthropic":
         chosen = {"model": model} if model else {}
         return AnthropicPlannerBackend(timeout_s=options.timeout, **chosen)
+    if options.backend == "codex-cli":
+        return CodexCLIPlannerBackend(
+            model=model or _DEFAULT_CODEX_MODEL,
+            effort=options.effort,
+            timeout_s=options.timeout,
+            cwd=repo,
+        )
     return ClaudeCLIPlannerBackend(
         model=model or "sonnet",
         effort=options.effort,
@@ -339,6 +352,20 @@ def _build_executor(
             base_ref=base_ref,
             verify_command=options.verify,
             max_turns=_MAX_AGENT_TURNS,
+            keep_worktrees=options.keep_worktrees,
+        )
+    if options.backend == "codex-cli":
+        return CodexCLIExecutor(
+            worktrees,
+            graph,
+            model=options.model or _DEFAULT_CODEX_MODEL,
+            effort=options.effort,
+            sandbox=options.sandbox or _DEFAULT_SANDBOX,
+            approve_for_me=options.approve_for_me,
+            bypass_approvals_and_sandbox=options.bypass_sandbox,
+            base_ref=base_ref,
+            verify_command=options.verify,
+            task_timeout_s=options.timeout,
             keep_worktrees=options.keep_worktrees,
         )
     return ClaudeCLIExecutor(
@@ -677,12 +704,36 @@ async def _continue(
 
 
 def _check_backend(options: argparse.Namespace) -> None:
-    if options.backend != "anthropic":
-        return
-    if options.effort is not None:
-        raise CLIError("--effort works only with --backend claude-cli")
-    if not os.environ.get("ANTHROPIC_API_KEY"):
+    backend = options.backend
+    if backend == "anthropic" and options.effort is not None:
+        raise CLIError("--effort works only with --backend claude-cli or codex-cli")
+    if backend != "claude-cli" and options.permission_mode != _DEFAULT_PERMISSION_MODE:
+        raise CLIError("--permission-mode works only with --backend claude-cli")
+    if backend == "codex-cli":
+        _check_sandbox(options)
+    else:
+        for flag, given in (
+            ("--sandbox", options.sandbox is not None),
+            ("--approve-for-me", options.approve_for_me),
+            ("--bypass-sandbox", options.bypass_sandbox),
+        ):
+            if given:
+                raise CLIError(f"{flag} works only with --backend codex-cli")
+    if backend == "anthropic" and not os.environ.get("ANTHROPIC_API_KEY"):
         raise CLIError("--backend anthropic needs ANTHROPIC_API_KEY to be set")
+
+
+def _check_sandbox(options: argparse.Namespace) -> None:
+    # the combinations that CodexCLIExecutor refuses, in terms of the flags
+    if options.approve_for_me and options.bypass_sandbox:
+        raise CLIError("--approve-for-me and --bypass-sandbox exclude each other")
+    if options.approve_for_me and options.sandbox not in (None, _DEFAULT_SANDBOX):
+        raise CLIError(
+            f"--approve-for-me always uses {_DEFAULT_SANDBOX}, so it does not work "
+            f"with --sandbox {options.sandbox}"
+        )
+    if options.bypass_sandbox and options.sandbox == "read-only":
+        raise CLIError("--bypass-sandbox would undo --sandbox read-only")
 
 
 def _find_repo(options: argparse.Namespace) -> Path:
@@ -807,25 +858,46 @@ def _runtime_options() -> argparse.ArgumentParser:
     )
     options.add_argument(
         "--backend",
-        choices=("claude-cli", "anthropic"),
+        choices=("claude-cli", "codex-cli", "anthropic"),
         default="claude-cli",
-        help="the claude command, or the Anthropic API with ANTHROPIC_API_KEY "
-        "(default: claude-cli)",
+        help="the claude command, the codex command, or the Anthropic API with "
+        "ANTHROPIC_API_KEY (default: claude-cli)",
     )
     options.add_argument(
-        "--model", help="default: sonnet, or claude-sonnet-5-6 with anthropic"
+        "--model",
+        help=f"default: sonnet, {_DEFAULT_CODEX_MODEL} with codex-cli, or "
+        "claude-sonnet-5-6 with anthropic",
     )
     options.add_argument(
         "--effort",
         choices=("low", "medium", "high", "xhigh", "max"),
-        help="claude-cli only",
+        help="reasoning effort; claude-cli and codex-cli only",
     )
     options.add_argument(
         "--permission-mode",
         choices=("acceptEdits", "auto", "bypassPermissions", "dontAsk"),
-        default="acceptEdits",
+        default=_DEFAULT_PERMISSION_MODE,
         help="what claude may do without asking; claude-cli only "
-        "(default: acceptEdits)",
+        f"(default: {_DEFAULT_PERMISSION_MODE})",
+    )
+    options.add_argument(
+        "--sandbox",
+        choices=SANDBOX_MODES,
+        # no default here, so one that was given with another backend is noticed
+        help="what the commands of codex workers may touch; codex-cli only "
+        f"(default: {_DEFAULT_SANDBOX})",
+    )
+    options.add_argument(
+        "--approve-for-me",
+        action="store_true",
+        help="let a reviewer model approve commands that need to leave the "
+        f"{_DEFAULT_SANDBOX} sandbox, instead of refusing them; codex-cli only",
+    )
+    options.add_argument(
+        "--bypass-sandbox",
+        action="store_true",
+        help="DANGEROUS: run codex workers without any sandbox or approvals; "
+        "codex-cli only",
     )
     options.add_argument(
         "--verify",

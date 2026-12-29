@@ -4,7 +4,7 @@ An agentic software-engineering runtime built around a **runtime-mutable directe
 
 ## Architecture
 
-Dagvora enforces a strict **single-writer orchestrator** invariant across nine implemented stages:
+Dagvora enforces a strict **single-writer orchestrator** invariant across ten implemented stages:
 
 1. **Graph Core (`dagvora.models`, `dagvora.graph`)** — Frozen Pydantic `TaskSpec` models, bidirectional adjacency maps, O(V + E) DFS cycle rejection with atomic rollback, and Kahn topological sorting.
 2. **Execution Core (`dagvora.state`, `dagvora.scheduler`)** — Explicit `TaskState` machine (`PENDING -> READY -> RUNNING -> COMPLETED | FAILED`, plus `READY -> PENDING`), `asyncio.wait(..., return_when=FIRST_COMPLETED)` scheduling, and branch-isolated error handling.
@@ -15,6 +15,7 @@ Dagvora enforces a strict **single-writer orchestrator** invariant across nine i
 7. **Hardening & Event-Sourced Persistence (`dagvora.persistence`, `SchedulerConfig`)** — Bounded concurrency (`max_concurrency`), per-attempt `asyncio.timeout`, retries with exponential backoff, cost-budget enforcement, append-only SQLite WAL event log (`SQLiteEventStore`), crash-recovery checkpoint/resume (`Scheduler.resume()`), and graph-version rollback (`Scheduler.rollback_graph()`).
 8. **Observability, CLI & Empirical Benchmarks (`dagvora.observability`, `dagvora.cli`, `benchmarks/`)** — Event-driven `RunTelemetry`, ASCII DAG tree renderer (`render_run_tree`), OpenTelemetry span adapter (`OTelObserver` with zero-dependency `InMemoryTracer` fallback), `dagvora` CLI (`demo`, `inspect`, `bench`), and a reproducible 4-suite benchmark harness.
 9. **Claude Code Backend, Live View & End-User CLI (`dagvora.claude_cli`, `dagvora.tui`, `dagvora run` / `dagvora resume`)** — Plans with and runs workers on the `claude` command (no API key needed), redraws the changing DAG in the terminal, and carries a goal from plan to merged branches.
+10. **Codex Backend & MCP Server (`dagvora.codex_cli`, `dagvora.mcp_server`, `dagvora-mcp`)** — Plans with and runs workers on the `codex` command, and offers planning, running, resuming, inspecting, and rolling back as tools to any MCP client over stdio.
 
 ## Quick start
 
@@ -27,7 +28,7 @@ uv run dagvora demo --live   # watch the DAG change in the terminal
 
 ## Using Dagvora on a real repository
 
-You need a git repository with at least one commit, and [Claude Code](https://claude.com/claude-code) signed in. Run these from the Dagvora checkout and point `--repo` at the project.
+You need a git repository with at least one commit, and [Claude Code](https://claude.com/claude-code) signed in (or the Codex CLI, see [below](#using-codex-instead-of-claude)). Run these from the Dagvora checkout and point `--repo` at the project.
 
 See the plan first. This runs no workers:
 
@@ -60,15 +61,65 @@ Useful flags for both commands (`--help` lists all of them):
 
 | Flag | Default | Meaning |
 | --- | --- | --- |
-| `--model`, `--effort` | `sonnet`, unset | passed to `claude`; `run` also has `--planner-model` |
-| `--permission-mode` | `acceptEdits` | what `claude` may do without asking; it cannot ask, so anything else is denied |
+| `--backend` | `claude-cli` | `codex-cli` uses the `codex` command; `anthropic` uses the Anthropic API with `ANTHROPIC_API_KEY` |
+| `--model` | `sonnet` | `gpt-6.2-sol` with `codex-cli`, `claude-sonnet-5-6` with `anthropic`; `run` also has `--planner-model` |
+| `--effort` | unset | reasoning effort, for `claude-cli` and `codex-cli` |
+| `--permission-mode` | `acceptEdits` | what `claude` may do without asking; it cannot ask, so anything else is denied (`claude-cli` only) |
+| `--sandbox` | `workspace-write` | what the commands of `codex` workers may touch (`codex-cli` only) |
 | `--concurrency`, `--retries` | 4, 1 | tasks at once, and extra attempts per task |
 | `--timeout` | 600 | seconds for one attempt at a task |
 | `--max-budget-usd` | none | start no more tasks once the workers have cost more than this |
-| `--backend anthropic` | `claude-cli` | use the Anthropic API with `ANTHROPIC_API_KEY` instead |
 | `--no-tui` | off | plain lines instead of the live view |
 
 If `ANTHROPIC_API_KEY` is set, `claude` may bill it instead of your Claude subscription; `dagvora` warns when it is.
+
+### Using Codex instead of Claude
+
+With the [Codex CLI](https://github.com/openai/codex) signed in, add `--backend codex-cli` to `run` or `resume`:
+
+```bash
+uv run dagvora run "Add a --json flag to the export command, with tests" \
+  --repo ~/code/myproject --backend codex-cli --effort high \
+  --verify "uv run pytest -q" --merge main
+```
+
+Codex runs without your own Codex configuration, so the model set there is not used. The default is `gpt-6.2-sol`; choose another with `--model`. A model that is not in Dagvora's price list (`CODEX_PRICING`) counts as costing nothing, so `--max-budget-usd` cannot stop it.
+
+Workers run in Codex's `workspace-write` sandbox, and commands that need more are refused. To change that, use one of:
+
+- `--approve-for-me`: a reviewer model decides about commands that need to leave the sandbox
+- `--sandbox danger-full-access`: no sandbox
+- `--bypass-sandbox`: no sandbox and no approvals at all; only for a machine that is itself isolated
+
+The resume command that Dagvora prints repeats these flags. A run may also change backend when you resume it.
+
+## Using Dagvora as an MCP Server (`dagvora-mcp`)
+
+`dagvora-mcp` lets an agent such as Claude Code or Codex plan and run goals through Dagvora, over stdio. Print the setup for each client, with the right absolute path already filled in:
+
+```bash
+uv run dagvora-mcp --print-config
+```
+
+- **Claude Code:** run the printed `claude mcp add-json` command once, or put the printed JSON in a project's `.mcp.json`.
+- **Codex:** add the printed `[mcp_servers.dagvora]` block to `~/.codex/config.toml`.
+- **Blob:** make a plugin on the Customize page with the two printed files. The server runs on this computer, so use it in sessions here.
+
+It is a dual-era MCP server. Clients that speak the stateless `2026-07-28` protocol need no handshake: each request names its version in `_meta`, and `server/discover` lists what the server supports. Clients that open with `initialize` get `2025-11-25`, `2025-03-26`, or `2024-11-05`. Both kinds refer to a run by the `db_path` and `run_id` that the tools return, so a run outlives the connection and the server process.
+
+The path points into the checkout where you ran the command, so print it again if you move the checkout.
+
+| Tool | What it does |
+| --- | --- |
+| `dagvora_plan` | plans a goal and stores it as a run, without changing any code |
+| `dagvora_run` | plans a goal and carries it out in one call |
+| `dagvora_resume` | carries out a stored plan, or continues a run that stopped or failed |
+| `dagvora_inspect` | lists the runs in an event log, or shows one; changes nothing |
+| `dagvora_rollback` | returns a run's task graph to an earlier version; never touches code |
+
+`dagvora_plan`, `dagvora_run`, and `dagvora_resume` take the same `backend` choices and default models as the CLI.
+
+**Keep the printed timeout.** A run can take hours, but Codex gives up on a tool call after a minute by default. The printed configuration allows 2 hours (`tool_timeout_sec = 7200` for Codex, `"timeout": 7200000` for the others). A call that still times out loses no completed work: find the run with `dagvora_inspect` and continue it with `dagvora_resume`.
 
 ## Event logs and benchmarks
 

@@ -70,7 +70,7 @@ With default settings (`SchedulerConfig()`), a failed task is not retried or can
 
 ## Current state
 
-Stages 1 through 9 are complete.
+Stages 1 through 10 are complete.
 
 Stages 1–4 (V1 core) remain intact and backward-compatible:
 - Stage 1: graph core (`models.py`, `graph.py`) — COMPLETE
@@ -108,6 +108,17 @@ Stage 9, Claude Code backend, live view & end-user CLI (`src/dagvora/claude_cli.
 - `Scheduler.retry_failed()` returns failed tasks to `PENDING` with a fresh set of attempts, and is the only way out of `FAILED`. The log has no event for it: a dispatch of a failed task records it, so a crash before that dispatch leaves the task failed
 - `--max-budget-usd` counts the workers of one invocation. Planning is shown in the usage but not counted, and a resumed run starts from zero
 
+Stage 10, Codex CLI backend & MCP server (`src/dagvora/codex_cli.py`, `src/dagvora/mcp_server.py`, `src/dagvora/cli.py`):
+- `CodexCLIPlannerBackend` and `CodexCLIExecutor` run `codex exec`, with the same proposal file and git handling as the Claude executor. Cost is estimated from token counts with `CODEX_PRICING`; an unlisted model costs 0, so a budget cannot stop it
+- Codex runs with `--ignore-user-config`, which keeps the user's MCP servers and apps away from workers but also drops their chosen model. Codex would then use its own, costlier default, so `dagvora` and `dagvora-mcp` always pass a model, `gpt-6.2-sol` unless told otherwise. The classes in `codex_cli.py` themselves still default to none
+- `--backend codex-cli` works with `dagvora run` and `dagvora resume`. `--sandbox`, `--approve-for-me`, and `--bypass-sandbox` belong to it, and `--permission-mode` to `claude-cli`; a flag of another backend is an error, not ignored. `--sandbox` has no argparse default, so that giving it explicitly can be noticed. The planner is always read-only
+- `dagvora-mcp` serves five tools over stdio: `dagvora_plan`, `dagvora_run`, `dagvora_resume`, `dagvora_inspect`, and `dagvora_rollback`. `--print-config` prints the setup for Claude Code, Codex, and Blob, with a 2-hour tool timeout because Codex's default is one minute. A call that is cancelled or times out leaves a run that `dagvora_resume` continues
+- `dagvora-mcp` is a dual-era MCP server. A request whose `_meta` names `2026-07-28` is served statelessly (SEP-2575), and its result carries `resultType`, `serverInfo` in `_meta`, and, for `server/discover` and `tools/list`, the required cache hints. Runs are explicit SQLite handles, `db_path` and `run_id`, never session state (SEP-2567). A request without `_meta` keeps the legacy result shapes
+- `initialize` negotiates only `2025-11-25`, `2025-03-26`, and `2024-11-05`, and answers any other version with `2025-03-26`: a legacy client cannot move up to `2026-07-28`, and one on `2025-06-18` may refuse `2025-11-25`
+- Two leniencies towards `2026-07-28` clients: `ping` is still answered although that revision removed it, and a request without the required `clientCapabilities` is served, because no tool needs any
+- While serving, only protocol messages may reach stdout. `dagvora/__init__.py` must not import `mcp_server`, or `python -m dagvora.mcp_server` prints a `RuntimeWarning`
+- The MCP tools expose `sandbox` but not `--approve-for-me` or `--bypass-sandbox`
+
 ## Roadmap
 
 - Stage 1: graph core, COMPLETE
@@ -119,5 +130,6 @@ Stage 9, Claude Code backend, live view & end-user CLI (`src/dagvora/claude_cli.
 - Stage 7: retries, timeouts, budgets, SQLite WAL persistence, checkpoint/resume & graph rollback, COMPLETE
 - Stage 8: observability, OpenTelemetry tracing, CLI & empirical benchmarks, COMPLETE
 - Stage 9: Claude Code backend, live terminal view, `dagvora run` & `dagvora resume`, COMPLETE
+- Stage 10: Codex CLI backend & `dagvora-mcp` server, COMPLETE
 
 Future work: distributed multi-host worker pools (Redis/Postgres backends), OS/container command sandboxing, and live SWE-bench evaluation runs.
