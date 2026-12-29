@@ -254,8 +254,8 @@ class ReplayedRun:
     interrupted_tasks: tuple[str, ...]
     # the log ends with a finished run
     finished: bool
-    # failed attempts per task; an interrupted attempt is not a failure, so it
-    # does not use up a retry
+    # failed attempts per task since it was last reopened; an interrupted attempt
+    # is not a failure, so it does not use up a retry
     failures: dict[str, int] = field(default_factory=dict)
     # tasks with at least one attempt that timed out
     timed_out: tuple[str, ...] = ()
@@ -422,6 +422,10 @@ def replay_events(
                     ProposalOutcome(event.proposal, event.applied, event.reason)
                 )
             case TaskDispatchedEvent():
+                if state.state_of(event.task_id) is TaskState.FAILED:
+                    # Scheduler.retry_failed asked for it again
+                    state.reopen_failed(event.task_id)
+                    failures.pop(event.task_id, None)
                 # still running here when a crash cut off its last attempt
                 state.reset_to_pending(event.task_id)
                 _advance(state, event.task_id, TaskState.RUNNING)

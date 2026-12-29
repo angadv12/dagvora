@@ -62,6 +62,15 @@ class ExecutionState:
             )
         self._states[task_id] = TaskState.PENDING
 
+    def reopen_failed(self, task_id: str) -> None:
+        # only for a caller that asks for a failed task to be tried again
+        current = self.state_of(task_id)
+        if current is not TaskState.FAILED:
+            raise InvalidTransitionError(
+                f"cannot reopen {task_id}: {current.value}, not FAILED"
+            )
+        self._states[task_id] = TaskState.PENDING
+
     def forget(self, task_id: str) -> None:
         # for a graph rollback that removes a task which never started
         current = self.state_of(task_id)

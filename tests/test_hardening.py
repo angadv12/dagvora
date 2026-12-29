@@ -941,3 +941,34 @@ def test_a_resumed_run_can_roll_back_to_a_version_from_before_the_crash() -> Non
         "A",
         "X",
     }
+
+
+def test_failed_tasks_can_be_tried_again_on_a_resumed_run() -> None:
+    store = InMemoryEventStore()
+    graph = _graph("a", "b", "c", edges=(("a", "b"),))
+    first = Scheduler(graph, _Executor(a=_fail), event_store=store, run_id="r")
+    asyncio.run(first.run())
+
+    # a fresh set of attempts, so the retry limit starts over
+    executor = _Executor(a=_fail_until(2))
+    config = SchedulerConfig(max_retries=1)
+    resumed = Scheduler.resume("r", store, executor, config=config)
+    assert resumed.retry_failed() == ("a",)
+    summary = asyncio.run(resumed.run())
+
+    assert executor.starts == ["a", "a", "b"]
+    assert summary.completed == ("a", "b", "c")
+    assert summary.attempts == {"a": 3, "b": 1, "c": 1}
+    replayed = replay_events(store.load("r"))
+    assert replayed.state.snapshot() == summary.states
+    assert replayed.failures == {"a": 1}
+
+
+def test_a_failure_stays_final_without_retry_failed() -> None:
+    store = InMemoryEventStore()
+    first = Scheduler(_graph("a"), _Executor(a=_fail), event_store=store, run_id="r")
+    asyncio.run(first.run())
+
+    executor = _Executor()
+    assert asyncio.run(Scheduler.resume("r", store, executor).run()).failed == ("a",)
+    assert executor.starts == []

@@ -386,6 +386,19 @@ class Scheduler:
         hold_for_prerequisite(self._state, prerequisite_id, dependent_id)
         self._commit_mutation(event)
 
+    def retry_failed(self) -> tuple[str, ...]:
+        # gives every failed task a fresh set of attempts, normally on a resumed
+        # run; without this a failure is final, even across a resume. nothing is
+        # logged until a task is dispatched again, so a crash before that leaves
+        # it failed
+        task_ids = tuple(sorted(self._state.ids_in(TaskState.FAILED)))
+        for task_id in task_ids:
+            self._state.reopen_failed(task_id)
+            self._failures.pop(task_id, None)
+        if task_ids:
+            self._wake()
+        return task_ids
+
     def rollback_graph(self, target_version: int) -> None:
         # the result is a new version with the target's topology, so a rollback
         # can itself be rolled back

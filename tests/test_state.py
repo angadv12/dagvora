@@ -135,3 +135,14 @@ def test_snapshot_returns_the_full_state_mapping() -> None:
         "A": TaskState.READY,
         "B": TaskState.PENDING,
     }
+
+
+def test_only_a_failed_task_can_be_reopened() -> None:
+    state = ExecutionState(("A", "B"))
+    for next_state in (TaskState.READY, TaskState.RUNNING, TaskState.FAILED):
+        state.transition("A", next_state)
+
+    state.reopen_failed("A")
+    assert state.state_of("A") is TaskState.PENDING
+    with pytest.raises(InvalidTransitionError, match="not FAILED"):
+        state.reopen_failed("B")
