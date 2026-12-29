@@ -105,6 +105,8 @@ uv run dagvora-mcp --print-config
 - **Codex:** add the printed `[mcp_servers.dagvora]` block to `~/.codex/config.toml`.
 - **Blob:** make a plugin on the Customize page with the two printed files. The server runs on this computer, so use it in sessions here.
 
+It is a dual-era MCP server. Clients that speak the stateless `2026-07-28` protocol need no handshake: each request names its version in `_meta`, and `server/discover` lists what the server supports. Clients that open with `initialize` get `2025-11-25`, `2025-03-26`, or `2024-11-05`. Both kinds refer to a run by the `db_path` and `run_id` that the tools return, so a run outlives the connection and the server process.
+
 The path points into the checkout where you ran the command, so print it again if you move the checkout.
 
 | Tool | What it does |

@@ -77,14 +77,30 @@ _logger = logging.getLogger(__name__)
 
 SERVER_NAME = "dagvora"
 SERVER_VERSION = "0.1.0"
-# newest first; a client that asks for anything else is offered the newest
-PROTOCOL_VERSIONS = ("2025-03-26", "2024-11-05")
+# stateless: every request names its version in _meta, and there is no handshake
+MODERN_PROTOCOL_VERSION = "2026-07-28"
+# agreed on once, by initialize
+LEGACY_PROTOCOL_VERSIONS = ("2025-11-25", "2025-03-26", "2024-11-05")
+# newest first
+PROTOCOL_VERSIONS = (MODERN_PROTOCOL_VERSION, *LEGACY_PROTOCOL_VERSIONS)
+# offered to a client whose initialize asks for anything else. never the modern
+# version, which such a client cannot speak, and not the newest legacy one, which a
+# client from between the two may refuse
+_FALLBACK_PROTOCOL_VERSION = "2025-03-26"
+
+_PROTOCOL_VERSION_KEY = "io.modelcontextprotocol/protocolVersion"
+_SERVER_INFO_KEY = "io.modelcontextprotocol/serverInfo"
+# results that must say how long they stay fresh. they are the same for everyone and
+# change only when dagvora is updated
+_CACHEABLE_METHODS = frozenset({"server/discover", "tools/list"})
+_CACHE_TTL_MS = 300_000
 
 PARSE_ERROR = -32700
 INVALID_REQUEST = -32600
 METHOD_NOT_FOUND = -32601
 INVALID_PARAMS = -32602
 INTERNAL_ERROR = -32603
+UNSUPPORTED_PROTOCOL_VERSION = -32022
 
 _INSTRUCTIONS = """\
 Dagvora splits a coding goal into a DAG of tasks and has coding agents carry them \
@@ -105,9 +121,10 @@ class MCPServerError(DagvoraError):
 
 class _RPCError(Exception):
     # answered as a json-rpc error, unlike a tool that ran and failed
-    def __init__(self, code: int, message: str) -> None:
+    def __init__(self, code: int, message: str, data: Any = None) -> None:
         super().__init__(message)
         self.code = code
+        self.data = data
 
 
 # tool arguments: these validate a call and also produce its input schema
@@ -883,9 +900,15 @@ class DagvoraMCPServer:
         try:
             if not isinstance(params, dict):
                 raise _RPCError(INVALID_PARAMS, "params must be an object")
+            version = _requested_version(params)
             result = await self._dispatch(request_id, method, params)
+            # initialize is always legacy, and server/discover always modern
+            if method == "server/discover" or (
+                version == MODERN_PROTOCOL_VERSION and method != "initialize"
+            ):
+                result = _modern_result(method, result)
         except _RPCError as error:
-            return _error_response(request_id, error.code, str(error))
+            return _error_response(request_id, error.code, str(error), error.data)
         except asyncio.CancelledError:
             if request_id not in self._cancelled:
                 raise
@@ -907,13 +930,23 @@ class DagvoraMCPServer:
                 asked = params.get("protocolVersion")
                 return {
                     "protocolVersion": (
-                        asked if asked in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[0]
+                        asked
+                        if asked in LEGACY_PROTOCOL_VERSIONS
+                        else _FALLBACK_PROTOCOL_VERSION
                     ),
                     "capabilities": {"tools": {}},
-                    "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
+                    "serverInfo": _server_info(),
+                    "instructions": _INSTRUCTIONS,
+                }
+            case "server/discover":
+                return {
+                    "supportedVersions": list(PROTOCOL_VERSIONS),
+                    "capabilities": {"tools": {}},
                     "instructions": _INSTRUCTIONS,
                 }
             case "ping":
+                # 2026-07-28 dropped it, but answering a client that still asks is
+                # harmless
                 return {}
             case "tools/list":
                 return {"tools": [tool.describe() for tool in self._tools.values()]}
@@ -1181,14 +1214,47 @@ def _new_run_id() -> str:
     return uuid.uuid4().hex[:12]
 
 
-def _error_response(
-    request_id: str | int | None, code: int, message: str
-) -> dict[str, Any]:
-    return {
-        "jsonrpc": "2.0",
-        "id": request_id,
-        "error": {"code": code, "message": message},
+def _server_info() -> dict[str, Any]:
+    return {"name": SERVER_NAME, "version": SERVER_VERSION}
+
+
+def _requested_version(params: dict[str, Any]) -> str | None:
+    # what a modern request says about itself; none for a legacy one
+    meta = params.get("_meta")
+    if not isinstance(meta, dict) or _PROTOCOL_VERSION_KEY not in meta:
+        return None
+    version = meta[_PROTOCOL_VERSION_KEY]
+    if not isinstance(version, str):
+        raise _RPCError(
+            INVALID_PARAMS, f"_meta.{_PROTOCOL_VERSION_KEY} must be a string"
+        )
+    if version not in PROTOCOL_VERSIONS:
+        raise _RPCError(
+            UNSUPPORTED_PROTOCOL_VERSION,
+            "Unsupported protocol version",
+            {"supported": list(PROTOCOL_VERSIONS), "requested": version},
+        )
+    return version
+
+
+def _modern_result(method: str, result: dict[str, Any]) -> dict[str, Any]:
+    modern = {
+        "resultType": "complete",
+        **result,
+        "_meta": {_SERVER_INFO_KEY: _server_info()},
     }
+    if method in _CACHEABLE_METHODS:
+        modern |= {"ttlMs": _CACHE_TTL_MS, "cacheScope": "public"}
+    return modern
+
+
+def _error_response(
+    request_id: str | int | None, code: int, message: str, data: Any = None
+) -> dict[str, Any]:
+    error: dict[str, Any] = {"code": code, "message": message}
+    if data is not None:
+        error["data"] = data
+    return {"jsonrpc": "2.0", "id": request_id, "error": error}
 
 
 def _explain(error: ValidationError) -> str:

@@ -298,6 +298,244 @@ def test_a_batch_is_answered_as_a_batch(server: DagvoraMCPServer) -> None:
     assert _handle(server, [initialized]) is None
 
 
+# protocol 2026-07-28: stateless, so nothing here calls initialize first
+
+
+_META = "io.modelcontextprotocol/"
+_SERVER_INFO = {f"{_META}serverInfo": {"name": "dagvora", "version": "0.1.0"}}
+_VERSIONS = ["2026-07-28", "2025-11-25", "2025-03-26", "2024-11-05"]
+
+
+def _modern(message: dict[str, Any], version: Any = "2026-07-28") -> dict[str, Any]:
+    meta = {
+        f"{_META}protocolVersion": version,
+        f"{_META}clientInfo": {"name": "test", "version": "1"},
+        f"{_META}clientCapabilities": {},
+    }
+    return {**message, "params": {**message["params"], "_meta": meta}}
+
+
+def _assert_discovered(result: dict[str, Any]) -> None:
+    assert "dagvora_plan" in result.pop("instructions")
+    assert result == {
+        "resultType": "complete",
+        "supportedVersions": _VERSIONS,
+        "capabilities": {"tools": {}},
+        "_meta": _SERVER_INFO,
+        "ttlMs": 300_000,
+        "cacheScope": "public",
+    }
+
+
+def test_discover_describes_the_server(server: DagvoraMCPServer) -> None:
+    response = _handle(server, _modern(_message("server/discover", "d")))
+    assert response["id"] == "d"
+    _assert_discovered(response["result"])
+
+
+@pytest.mark.parametrize("params", [{}, {"params": {}}, {"params": {"_meta": {}}}])
+def test_discover_answers_a_bare_probe(
+    server: DagvoraMCPServer, params: dict[str, Any]
+) -> None:
+    message = {"jsonrpc": "2.0", "id": 1, "method": "server/discover", **params}
+    _assert_discovered(_handle(server, message)["result"])
+
+
+def test_modern_tools_list_needs_no_handshake(server: DagvoraMCPServer) -> None:
+    result = _handle(server, _modern(_message("tools/list")))["result"]
+    legacy = _handle(server, _message("tools/list"))["result"]
+    assert [tool["name"] for tool in result["tools"]] == _TOOLS
+    assert result == {
+        **legacy,
+        "resultType": "complete",
+        "_meta": _SERVER_INFO,
+        "ttlMs": 300_000,
+        "cacheScope": "public",
+    }
+
+
+def test_modern_ping_needs_no_handshake(server: DagvoraMCPServer) -> None:
+    result = _handle(server, _modern(_message("ping")))["result"]
+    assert result == {"resultType": "complete", "_meta": _SERVER_INFO}
+
+
+def test_modern_calls_share_a_run_by_its_handle_alone(
+    factory: _Factory, repo: Path
+) -> None:
+    # a new server for each call: no state may live in the process
+    def call(name: str, **arguments: Any) -> dict[str, Any]:
+        response = _handle(
+            DagvoraMCPServer(backend_factory=factory),
+            _modern(_call_message(name, **arguments)),
+        )
+        result = response["result"]
+        assert result["resultType"] == "complete"
+        assert result["_meta"] == _SERVER_INFO
+        # only lists and discovery may be cached
+        assert not result.keys() & {"ttlMs", "cacheScope"}
+        payload, is_error = _tool_result(response)
+        assert not is_error, payload
+        return payload
+
+    planned = call("dagvora_plan", goal="Build it", repo=str(repo))
+    seen = call("dagvora_inspect", **_run_keys(planned))
+    assert seen["run_id"] == planned["run_id"]
+    assert factory.starts == []
+    resumed = call("dagvora_resume", repo=str(repo), **_run_keys(planned))
+    assert resumed["status"] == "completed"
+
+
+def test_a_failed_modern_tool_call_is_a_complete_result(
+    server: DagvoraMCPServer, tmp_path: Path
+) -> None:
+    message = _call_message("dagvora_inspect", db_path=str(tmp_path / "no.db"))
+    response = _handle(server, _modern(message))
+    assert _tool_result(response)[1] is True
+    assert response["result"]["resultType"] == "complete"
+    assert response["result"]["_meta"] == _SERVER_INFO
+
+
+@pytest.mark.parametrize("version", ["1900-01-01", "2099-01-01", "2025-06-18", ""])
+@pytest.mark.parametrize(
+    "message",
+    [
+        _message("server/discover"),
+        _message("tools/list"),
+        _message("ping"),
+        _message("resources/list"),
+    ],
+    ids=lambda message: message["method"],
+)
+def test_an_unsupported_version_is_refused(
+    server: DagvoraMCPServer, message: dict[str, Any], version: str
+) -> None:
+    assert _handle(server, _modern(message, version)) == {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "error": {
+            "code": -32022,
+            "message": "Unsupported protocol version",
+            "data": {"supported": _VERSIONS, "requested": version},
+        },
+    }
+
+
+def test_an_unsupported_version_starts_no_tool(
+    server: DagvoraMCPServer, factory: _Factory, repo: Path
+) -> None:
+    message = _call_message("dagvora_run", goal="Build it", repo=str(repo))
+    error = _handle(server, _modern(message, "2099-01-01"))["error"]
+    assert error["code"] == -32022
+    assert error["data"] == {"supported": _VERSIONS, "requested": "2099-01-01"}
+    assert factory.arguments == []
+    assert not (repo / ".dagvora").exists()
+
+
+@pytest.mark.parametrize("version", [None, 20260728, ["2026-07-28"]])
+def test_a_version_must_be_a_string(server: DagvoraMCPServer, version: Any) -> None:
+    error = _handle(server, _modern(_message("tools/list"), version))["error"]
+    assert error["code"] == -32602
+    assert "data" not in error
+
+
+def test_a_modern_request_may_omit_its_capabilities(server: DagvoraMCPServer) -> None:
+    message = _message("tools/list", _meta={f"{_META}protocolVersion": "2026-07-28"})
+    assert _handle(server, message)["result"]["resultType"] == "complete"
+
+
+def test_modern_protocol_errors_keep_their_codes(server: DagvoraMCPServer) -> None:
+    unknown_method = _handle(server, _modern(_message("resources/list")))
+    unknown_tool = _handle(server, _modern(_call_message("dagvora_nope")))
+    assert unknown_method["error"]["code"] == -32601
+    assert unknown_tool["error"]["code"] == -32602
+
+
+@pytest.mark.parametrize(
+    ("asked", "answered"),
+    [
+        ("2025-11-25", "2025-11-25"),
+        # neither may be offered a version that it cannot speak
+        ("2025-06-18", "2025-03-26"),
+        ("2026-07-28", "2025-03-26"),
+        (["2025-11-25"], "2025-03-26"),
+    ],
+)
+def test_initialize_never_offers_the_modern_version(
+    server: DagvoraMCPServer, asked: Any, answered: str
+) -> None:
+    message = _message("initialize", protocolVersion=asked)
+    legacy = _handle(server, message)["result"]
+    assert legacy["protocolVersion"] == answered
+    assert legacy.keys() == {
+        "protocolVersion",
+        "capabilities",
+        "serverInfo",
+        "instructions",
+    }
+    # initialize means legacy, whatever its _meta says
+    assert _handle(server, _modern(message))["result"] == legacy
+
+
+@pytest.mark.parametrize("meta", [{}, {"progressToken": 7}, "odd"])
+def test_other_metadata_leaves_a_legacy_request_alone(
+    server: DagvoraMCPServer, meta: Any
+) -> None:
+    result = _handle(server, _message("tools/list", _meta=meta))["result"]
+    assert result.keys() == {"tools"}
+
+
+def test_both_eras_are_served_by_one_process(
+    server: DagvoraMCPServer, repo: Path
+) -> None:
+    inspect = _call_message("dagvora_inspect", 4, db_path=str(repo / "no.db"))
+    responses = _serve(
+        server,
+        [
+            _modern(_message("server/discover", 0)),
+            _message("initialize", 1, protocolVersion="2025-11-25"),
+            {"jsonrpc": "2.0", "method": "notifications/initialized"},
+            _message("tools/list", 2),
+            _modern(_message("tools/list", 3)),
+            inspect,
+            _modern({**inspect, "id": 5}),
+        ],
+    )
+    results = {response["id"]: response["result"] for response in responses}
+    assert results.keys() == set(range(6))
+    assert results[1]["protocolVersion"] == "2025-11-25"
+    # each request is judged alone, so neither era leaks into the other
+    assert [id for id in sorted(results) if "resultType" in results[id]] == [0, 3, 5]
+    assert [id for id in sorted(results) if "_meta" in results[id]] == [0, 3, 5]
+    assert results[2]["tools"] == results[3]["tools"]
+
+
+@pytest.mark.parametrize(
+    ("mode", "version"), [("auto", "2026-07-28"), ("legacy", "2025-11-25")]
+)
+def test_the_official_client_can_use_the_server(
+    tmp_path: Path, mode: str, version: str
+) -> None:
+    # not a dependency; run it with: uv run --with mcp pytest
+    pytest.importorskip("mcp.client.client", reason="needs the mcp package, 2 or later")
+    from mcp import Client, StdioServerParameters
+
+    async def talk() -> None:
+        command = StdioServerParameters(
+            command=sys.executable, args=["-m", "dagvora.mcp_server"], cwd=tmp_path
+        )
+        async with Client(command, mode=mode, read_timeout_seconds=30) as client:
+            assert client.protocol_version == version
+            assert client.server_info.name == "dagvora"
+            assert [tool.name for tool in (await client.list_tools()).tools] == _TOOLS
+            result = await client.call_tool(
+                "dagvora_inspect", {"db_path": str(tmp_path / "no.db")}
+            )
+            assert result.is_error
+            assert "no.db" in result.content[0].text
+
+    asyncio.run(talk())
+
+
 # tools
 
 
