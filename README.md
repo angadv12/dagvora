@@ -15,7 +15,7 @@ Dagvora enforces a strict **single-writer orchestrator** invariant across ten im
 7. **Hardening & Event-Sourced Persistence (`dagvora.persistence`, `SchedulerConfig`)** — Bounded concurrency (`max_concurrency`), per-attempt `asyncio.timeout`, retries with exponential backoff, cost-budget enforcement, append-only SQLite WAL event log (`SQLiteEventStore`), crash-recovery checkpoint/resume (`Scheduler.resume()`), and graph-version rollback (`Scheduler.rollback_graph()`).
 8. **Observability, CLI & Empirical Benchmarks (`dagvora.observability`, `dagvora.cli`, `benchmarks/`)** — Event-driven `RunTelemetry`, ASCII DAG tree renderer (`render_run_tree`), OpenTelemetry span adapter (`OTelObserver` with zero-dependency `InMemoryTracer` fallback), `dagvora` CLI (`demo`, `inspect`, `bench`), and a reproducible 4-suite benchmark harness.
 9. **Claude Code Backend, Live View & End-User CLI (`dagvora.claude_cli`, `dagvora.tui`, `dagvora run` / `dagvora resume`)** — Plans with and runs workers on the `claude` command (no API key needed), redraws the changing DAG in the terminal, and carries a goal from plan to merged branches.
-10. **Codex Backend & MCP Server (`dagvora.codex_cli`, `dagvora.mcp_server`, `dagvora-mcp`)** — Plans with and runs workers on the `codex` command, and offers planning, running, resuming, inspecting, and rolling back as tools to any MCP client over stdio.
+10. **Codex Backend & MCP Server (`dagvora.codex_cli`, `dagvora.mcp_server`, `dagvora-mcp`)** — Plans with and runs workers on the `codex` command, and offers planning, running, resuming, inspecting, and rolling back as tools to any MCP client over Streamable HTTP or stdio.
 
 ## Quick start
 
@@ -95,19 +95,45 @@ The resume command that Dagvora prints repeats these flags. A run may also chang
 
 ## Using Dagvora as an MCP Server (`dagvora-mcp`)
 
-`dagvora-mcp` lets an agent such as Claude Code or Codex plan and run goals through Dagvora, over stdio. Print the setup for each client, with the right absolute path already filled in:
+`dagvora-mcp` lets agents such as Claude Code or Codex plan and run goals through Dagvora. Start it and keep it running; every client on this computer shares it:
+
+```bash
+uv run dagvora-mcp   # serves http://127.0.0.1:8766/mcp until you press Ctrl-C
+```
+
+Then print the setup for each client:
 
 ```bash
 uv run dagvora-mcp --print-config
 ```
 
-- **Claude Code:** run the printed `claude mcp add-json` command once, or put the printed JSON in a project's `.mcp.json`.
+- **Claude Code:** run the printed `claude mcp add-json` command once.
 - **Codex:** add the printed `[mcp_servers.dagvora]` block to `~/.codex/config.toml`.
-- **Blob:** make a plugin on the Customize page with the two printed files. The server runs on this computer, so use it in sessions here.
+- **Blob:** have Blob run `dagvora-mcp` as a service on this computer, and make a plugin on the Customize page with the two printed files. Use it in sessions on this computer.
 
-It is a dual-era MCP server. Clients that speak the stateless `2026-07-28` protocol need no handshake: each request names its version in `_meta`, and `server/discover` lists what the server supports. Clients that open with `initialize` get `2025-11-25`, `2025-03-26`, or `2024-11-05`. Both kinds refer to a run by the `db_path` and `run_id` that the tools return, so a run outlives the connection and the server process.
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `--host` | `127.0.0.1` | address to listen on |
+| `--port` | `8766` | port to listen on; `0` picks a free one |
+| `--path` | `/mcp` | path of the MCP endpoint |
+| `--allow-origin` | none | another `Origin` to accept besides localhost; repeatable |
+| `--stdio` | off | serve one client over stdin and stdout instead |
 
-The path points into the checkout where you ran the command, so print it again if you move the checkout.
+`GET /health` answers `200` with a small JSON status, for service checks.
+
+**Keep it on `127.0.0.1`.** There is no authentication, and whoever can reach the server can run coding agents on this computer. On that address it also refuses requests that a web page sends from another origin or under another host name.
+
+**Hanging up cancels.** A client that closes the connection during a call cancels it, and so does stopping the server. Continue the run with `dagvora_resume`.
+
+It is a dual-era MCP server. Clients that speak the stateless `2026-07-28` protocol need no handshake: each request names its version, and `server/discover` lists what the server supports. Clients that open with `initialize` get `2025-11-25`, `2025-06-18`, `2025-03-26`, or `2024-11-05`. Both kinds refer to a run by the `db_path` and `run_id` that the tools return, so a run outlives the connection and the server process.
+
+### Over stdio
+
+With `--stdio`, each client starts a server of its own, and there is nothing to keep running. Print that setup with `uv run dagvora-mcp --stdio --print-config`.
+
+**If you registered `dagvora-mcp` before it served HTTP,** add `--stdio` to the `args` of that registration, or replace it with the HTTP one. Without the flag the client starts an HTTP server and waits for an answer that never comes.
+
+### Tools
 
 | Tool | What it does |
 | --- | --- |
@@ -119,7 +145,7 @@ The path points into the checkout where you ran the command, so print it again i
 
 `dagvora_plan`, `dagvora_run`, and `dagvora_resume` take the same `backend` choices and default models as the CLI.
 
-**Keep the printed timeout.** A run can take hours, but Codex gives up on a tool call after a minute by default. The printed configuration allows 2 hours (`tool_timeout_sec = 7200` for Codex, `"timeout": 7200000` for the others). A call that still times out loses no completed work: find the run with `dagvora_inspect` and continue it with `dagvora_resume`.
+**Keep the printed timeout.** A run can take hours, but Codex gives up on a tool call after a minute by default. The printed configuration allows 2 hours (`tool_timeout_sec = 7200` for Codex, `"timeout": 7200000` for the others). `claude mcp add --transport http` cannot set it, which is why the printed command is `add-json`. A call that still times out loses no completed work: find the run with `dagvora_inspect` and continue it with `dagvora_resume`.
 
 ## Event logs and benchmarks
 
