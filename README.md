@@ -117,15 +117,50 @@ uv run dagvora-mcp --print-config
 | `--port` | `8766` | port to listen on; `0` picks a free one |
 | `--path` | `/mcp` | path of the MCP endpoint |
 | `--allow-origin` | none | another `Origin` to accept besides localhost; repeatable |
+| `--allow-host` | none | another `Host` to accept besides loopback, for a tunnel or reverse proxy; the port is ignored; repeatable |
+| `--auth-token-file` | none | require the bearer token in this file |
+| `--auth-token-env` | none | require the bearer token in this environment variable |
 | `--stdio` | off | serve one client over stdin and stdout instead |
 
-`GET /health` answers `200` with a small JSON status, for service checks.
+`GET /health` answers `200` with a small JSON status, for service checks. It never needs a token.
 
-**Keep it on `127.0.0.1`.** There is no authentication, and whoever can reach the server can run coding agents on this computer. On that address it also refuses requests that a web page sends from another origin or under another host name.
+**Keep it on `127.0.0.1`.** Whoever can use the server can run coding agents on this computer, and without a token that is everyone who can reach it. On that address it also refuses requests that a web page sends from another origin or under another host name. To use it from elsewhere, put an HTTPS tunnel in front of it and require a token, as below.
 
 **Hanging up cancels.** A client that closes the connection during a call cancels it, and so does stopping the server. Continue the run with `dagvora_resume`.
 
 It is a dual-era MCP server. Clients that speak the stateless `2026-07-28` protocol need no handshake: each request names its version, and `server/discover` lists what the server supports. Clients that open with `initialize` get `2025-11-25`, `2025-06-18`, `2025-03-26`, or `2024-11-05`. Both kinds refer to a run by the `db_path` and `run_id` that the tools return, so a run outlives the connection and the server process.
+
+### Over the internet, with a token
+
+A tunnel such as Tailscale Funnel, Cloudflare Tunnel, or ngrok gives the server a public HTTPS address while it stays on `127.0.0.1`. With Tailscale Funnel, where `box.example.ts.net` stands for the name of your computer:
+
+```bash
+# once: a random token that only you can read
+mkdir -p ~/.config/dagvora
+(umask 077 && uv run dagvora-mcp --generate-token > ~/.config/dagvora/mcp.token)
+
+# keep this running
+uv run dagvora-mcp --allow-host box.example.ts.net --auth-token-file ~/.config/dagvora/mcp.token
+
+# make it public at https://box.example.ts.net/mcp
+tailscale funnel --bg 8766
+```
+
+Every request to the MCP endpoint must then carry `Authorization: Bearer <your-token>`, and gets a `401` otherwise. A request under a host name that is neither loopback nor given with `--allow-host` gets a `403`.
+
+Print the setup for the clients with the same flags and the public address:
+
+```bash
+uv run dagvora-mcp --print-config --public-url https://box.example.ts.net/mcp \
+  --auth-token-file ~/.config/dagvora/mcp.token
+```
+
+The output never contains the token. Claude Code and Codex read it from the environment variable `DAGVORA_MCP_TOKEN`; in Blob, add the public URL as an MCP server on the Customize page, with the header.
+
+- There is no flag that takes the token itself, because every user of the computer could read it in `ps`. `--auth-token-env NAME` reads it from a variable instead, which the server then removes from its environment so that workers do not inherit it.
+- With `--allow-host`, or a `--host` other than loopback, the server warns at the start if it has no token.
+- Always use HTTPS: the token is sent with every request. The server itself speaks only plain HTTP.
+- To replace the token, write a new one to the file and restart the server.
 
 ### Over stdio
 

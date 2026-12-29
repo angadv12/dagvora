@@ -53,6 +53,7 @@ _PLAN = {
         {"id": "c", "title": "Do c", "prerequisites": ["a"]},
     ]
 }
+_SECRET = "s3cret-Token_0123456789~+/="
 _BAD_PLAN = {"tasks": [{"id": "a", "title": "A", "prerequisites": ["nope"]}]}
 
 # receives the worktree and the number of times the task has started, from 1
@@ -569,6 +570,55 @@ def test_the_official_client_can_use_the_server_over_http(
             assert ran.structured_content["status"] == "completed"
 
     _over_http(server, talk)
+
+
+@pytest.mark.parametrize(
+    ("mode", "version"), [("auto", "2026-07-28"), ("legacy", "2025-11-25")]
+)
+def test_the_official_client_can_present_a_token(
+    server: DagvoraMCPServer, repo: Path, mode: str, version: str
+) -> None:
+    pytest.importorskip("mcp.client.client", reason="needs the mcp package, 2 or later")
+    import httpx2
+    from mcp import Client
+    from mcp.client.streamable_http import streamable_http_client
+
+    async def talk(port: int) -> None:
+        url = f"http://127.0.0.1:{port}/mcp"
+
+        statuses = []
+
+        async def note(response: Any) -> None:
+            statuses.append(response.status_code)
+
+        async def use(token: str) -> None:
+            headers = {"Authorization": f"Bearer {token}"}
+            hooks = {"response": [note]}
+            async with (
+                httpx2.AsyncClient(
+                    headers=headers, event_hooks=hooks, timeout=30
+                ) as http,
+                Client(
+                    streamable_http_client(url, http_client=http),
+                    mode=mode,
+                    read_timeout_seconds=30,
+                ) as client,
+            ):
+                assert client.protocol_version == version
+                tools = (await client.list_tools()).tools
+                assert [tool.name for tool in tools] == _TOOLS
+                goal = {"goal": "x", "repo": str(repo)}
+                ran = await client.call_tool("dagvora_run", goal)
+                assert ran.structured_content["status"] == "completed"
+
+        await use(_SECRET)
+        assert 401 not in statuses
+        statuses.clear()
+        with pytest.raises(ExceptionGroup):
+            await use("wrong")
+        assert set(statuses) == {401}
+
+    _over_http(server, talk, auth_token=_SECRET)
 
 
 # tools
@@ -1510,6 +1560,167 @@ def test_any_host_may_be_named_when_not_bound_to_loopback(
 
 
 @pytest.mark.parametrize(
+    "allowed",
+    ["box.example.ts.net", "BOX.example.ts.net:10000", " box.example.ts.net "],
+)
+@pytest.mark.parametrize(
+    ("host", "status"),
+    [
+        ("box.example.ts.net", 200),
+        ("box.example.ts.net:443", 200),
+        ("Box.Example.ts.net:8443", 200),
+        ("127.0.0.1:8766", 200),
+        ("localhost", 200),
+        ("evil.example", 403),
+        ("box.example.ts.net.evil.example", 403),
+        ("evil.box.example.ts.net", 403),
+        ("box.example.ts.net, evil.example", 403),
+        ("box.example.ts.net:x", 403),
+        ("", 403),
+    ],
+)
+def test_the_host_of_a_proxy_can_be_allowed(
+    server: DagvoraMCPServer, allowed: str, host: str, status: int
+) -> None:
+    for request in (
+        _http_request(_message("ping"), Host=host),
+        _http_request(method="GET", path="/health", Host=host),
+    ):
+        reply = _ask_http(server, request, allowed_hosts=[allowed])
+        assert reply.status == status
+
+
+def test_an_allowlist_also_counts_when_not_bound_to_loopback(
+    server: DagvoraMCPServer,
+) -> None:
+    options = {"host": "0.0.0.0", "allowed_hosts": ["box.example"]}
+    for host, status in (("box.example:1", 200), ("other.example", 403)):
+        request = _http_request(_message("ping"), Host=host)
+        assert _ask_http(server, request, **options).status == status
+
+
+@pytest.mark.parametrize("host", ["", "https://box.example", "a b", "a/b", "u@box"])
+def test_only_a_host_name_can_be_allowed(server: DagvoraMCPServer, host: str) -> None:
+    with pytest.raises(ValueError, match="not a host name"):
+        StreamableHTTPServer(server, allowed_hosts=[host])
+
+
+# authentication
+
+
+def _assert_unauthorized(reply: _Reply) -> None:
+    assert reply.status == 401
+    assert reply.headers["www-authenticate"] == 'Bearer realm="dagvora"'
+    assert reply.json == {
+        "jsonrpc": "2.0",
+        "error": {"code": -32001, "message": "Unauthorized"},
+    }
+
+
+@pytest.mark.parametrize(
+    "authorization",
+    [
+        None,
+        "",
+        "Bearer",
+        "Bearer ",
+        "Bearer wrong",
+        f"Basic {_SECRET}",
+        _SECRET,
+        f"Bearer{_SECRET}",
+        f"Bearer {_SECRET}x",
+        f"Bearer {_SECRET[:-1]}",
+        f"Bearer {_SECRET.lower()}",
+        f'Bearer "{_SECRET}"',
+        f"Bearer {_SECRET}, Bearer {_SECRET}",
+        "Bearer t\u00f6ken",
+    ],
+)
+def test_a_request_without_the_token_is_unauthorized(
+    server: DagvoraMCPServer, authorization: str | None
+) -> None:
+    request = _http_request(_message("ping"), Authorization=authorization)
+    _assert_unauthorized(_ask_http(server, request, auth_token=_SECRET))
+
+
+@pytest.mark.parametrize("method", ["GET", "DELETE", "PUT", "OPTIONS"])
+def test_every_method_needs_the_token(server: DagvoraMCPServer, method: str) -> None:
+    refused = _ask_http(server, _http_request(method=method), auth_token=_SECRET)
+    _assert_unauthorized(refused)
+    request = _http_request(method=method, Authorization=f"Bearer {_SECRET}")
+    assert _ask_http(server, request, auth_token=_SECRET).status == 405
+
+
+@pytest.mark.parametrize("scheme", ["Bearer ", "bearer ", "BEARER ", "Bearer  "])
+def test_the_scheme_may_be_written_in_any_case(
+    server: DagvoraMCPServer, scheme: str
+) -> None:
+    request = _http_request(_message("ping"), Authorization=f"{scheme}{_SECRET}")
+    assert _ask_http(server, request, auth_token=_SECRET).status == 200
+
+
+def test_the_token_opens_every_method(server: DagvoraMCPServer, repo: Path) -> None:
+    async def talk(port: int) -> None:
+        async def ask(message: dict[str, Any]) -> _Reply:
+            headers = _modern_headers(message)
+            _assert_unauthorized(await _post(port, message, **headers))
+            token = f"Bearer {_SECRET}"
+            return await _post(port, message, **headers, Authorization=token)
+
+        discovered = await ask(_modern(_message("server/discover")))
+        assert discovered.status == 200
+        _assert_discovered(discovered.json["result"])
+        listed = await ask(_modern(_message("tools/list")))
+        assert listed.status == 200
+        assert [tool["name"] for tool in listed.json["result"]["tools"]] == _TOOLS
+        call = _call_message("dagvora_plan", goal="x", repo=str(repo))
+        planned = await ask(_modern(call))
+        assert planned.status == 200
+        payload, is_error = _tool_result(planned.event)
+        assert not is_error
+        # only the authorized call has done anything
+        with SQLiteEventStore(Path(payload["db_path"])) as store:
+            assert len(store.list_runs()) == 1
+
+        notification = _message("notifications/initialized")
+        del notification["id"]
+        assert (await ask(_modern(notification))).status == 202
+
+    _over_http(server, talk, auth_token=_SECRET)
+
+
+def test_health_needs_no_token(server: DagvoraMCPServer) -> None:
+    request = _http_request(method="GET", path="/health")
+    reply = _ask_http(server, request, auth_token=_SECRET)
+    assert (reply.status, reply.json["status"]) == (200, "ok")
+
+
+@pytest.mark.parametrize(
+    "header", [{"Host": "evil.example"}, {"Origin": "https://evil.example"}]
+)
+def test_the_token_does_not_excuse_a_foreign_sender(
+    server: DagvoraMCPServer, header: dict[str, str]
+) -> None:
+    for token in (None, f"Bearer {_SECRET}"):
+        request = _http_request(_message("ping"), Authorization=token, **header)
+        assert _ask_http(server, request, auth_token=_SECRET).status == 403
+
+
+def test_a_body_is_not_awaited_without_the_token(server: DagvoraMCPServer) -> None:
+    # it announces a body that never comes
+    request = _http_request(Content_Length="1000")
+    _assert_unauthorized(_ask_http(server, request, auth_token=_SECRET))
+
+
+@pytest.mark.parametrize("token", ["", " ", "a b", "a\n", "t\u00f6ken"])
+def test_a_token_that_cannot_be_presented_is_refused(
+    server: DagvoraMCPServer, token: str
+) -> None:
+    with pytest.raises(ValueError, match="the bearer token"):
+        StreamableHTTPServer(server, auth_token=token)
+
+
+@pytest.mark.parametrize(
     ("headers", "status"),
     [
         ({"Content_Type": "text/plain"}, 415),
@@ -2101,9 +2312,70 @@ def test_print_config_repeats_the_flags(capsys: pytest.CaptureFixture[str]) -> N
     assert f" {' '.join(flags)}\n" in output
 
 
+def test_print_config_for_a_public_url(capsys: pytest.CaptureFixture[str]) -> None:
+    url = "https://example.ts.net/mcp"
+    output, codex, plugin = _http_config(capsys, "--public-url", url)
+    header = "Authorization: Bearer ${DAGVORA_MCP_TOKEN}"
+    assert codex["url"] == plugin["url"] == url
+    assert codex["bearer_token_env_var"] == "DAGVORA_MCP_TOKEN"
+    assert plugin["headers"] == dict([header.split(": ")])
+    assert f"add-json --scope user dagvora '{json.dumps(plugin)}'\n" in output
+    assert f"dagvora {url} --header '{header}'\n" in output
+    assert "Authorization: Bearer <your-token>" in output
+    # the server that it says to start is one that this url reaches, and is protected
+    serve = " --allow-host example.ts.net --auth-token-env DAGVORA_MCP_TOKEN\n"
+    assert serve in output
+
+
+@pytest.mark.parametrize(
+    ("flags", "url"),
+    [
+        (["https://example.ts.net:8443/"], "https://example.ts.net:8443/mcp"),
+        (["https://example.ts.net", "--path", "/x"], "https://example.ts.net/x"),
+        (["https://example.ts.net/a/b"], "https://example.ts.net/a/b"),
+    ],
+)
+def test_a_public_url_may_leave_out_the_path(
+    capsys: pytest.CaptureFixture[str], flags: list[str], url: str
+) -> None:
+    _, codex, plugin = _http_config(capsys, "--public-url", *flags)
+    assert codex["url"] == plugin["url"] == url
+
+
+@pytest.mark.parametrize("public", [[], ["--public-url", "https://example.ts.net/mcp"]])
+@pytest.mark.parametrize("source", ["env", "file"])
+def test_print_config_never_shows_the_token(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    source: str,
+    public: list[str],
+) -> None:
+    file = tmp_path / "mcp.token"
+    file.write_text(_SECRET)
+    monkeypatch.setenv("MY_TOKEN", _SECRET)
+    variable = {"env": "MY_TOKEN", "file": "DAGVORA_MCP_TOKEN"}[source]
+    flags = [f"--auth-token-{source}", {"env": "MY_TOKEN", "file": str(file)}[source]]
+    output, codex, plugin = _http_config(capsys, *flags, *public)
+    assert _SECRET not in output
+    assert plugin["headers"] == {"Authorization": f"Bearer ${{{variable}}}"}
+    assert codex["bearer_token_env_var"] == variable
+    assert f" {' '.join(flags)}\n" in output
+    assert f"export {variable}=" in output
+
+
 @pytest.mark.parametrize(
     ("flags", "message"),
     [
+        (["--stdio", "--allow-host", "x"], "--allow-host cannot be used"),
+        (["--stdio", "--auth-token-file", "x"], "--auth-token-file cannot be used"),
+        (["--stdio", "--auth-token-env", "x"], "--auth-token-env cannot be used"),
+        (["--allow-host", "https://x.example"], "not a host name"),
+        (["--auth-token-file", "x", "--auth-token-env", "X"], "not allowed with"),
+        (["--public-url", "https://x.example"], "only be used with --print-config"),
+        (["--print-config", "--public-url", "x.example"], "not the url of a server"),
+        (["--print-config", "--public-url", "ftp://x"], "not the url of a server"),
+        (["--print-config", "--public-url", "https://u:p@x"], "not the url"),
         (["--stdio", "--port", "0"], "--port cannot be used with --stdio"),
         (["--stdio", "--allow-origin", "x"], "--allow-origin cannot be used"),
         (["--port", "65536"], "not a port"),
@@ -2126,6 +2398,7 @@ def test_main_serves_http_by_default(
 
     async def serve_http(self: Any, *address: Any, **options: Any) -> None:
         served.append((address, options["allowed_origins"]))
+        assert options["auth_token"] is None
 
     monkeypatch.setattr(DagvoraMCPServer, "serve_http", serve_http)
     assert mcp_server.main([]) == 0
@@ -2136,6 +2409,136 @@ def test_main_serves_http_by_default(
         (("127.0.0.1", 8766, "/mcp"), ()),
         (("0.0.0.0", 1, "/x"), ["a", "b"]),
     ]
+
+
+@pytest.fixture
+def served(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    # the options of each server that main would have started
+    calls: list[dict[str, Any]] = []
+
+    async def serve_http(self: Any, *_: Any, **options: Any) -> None:
+        calls.append(options)
+
+    monkeypatch.setattr(DagvoraMCPServer, "serve_http", serve_http)
+    return calls
+
+
+def test_the_token_comes_from_a_file(
+    served: list[dict[str, Any]], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    file = tmp_path / "mcp.token"
+    file.write_text(f"  {_SECRET}\n")
+    flags = ["--allow-host", "box.example:443", "--allow-host", "b.example"]
+    assert mcp_server.main(["--auth-token-file", str(file), *flags]) == 0
+    assert served[0]["auth_token"] == _SECRET
+    assert served[0]["allowed_hosts"] == ["box.example", "b.example"]
+    # with a token, being reachable is nothing to warn about
+    assert capsys.readouterr().err == ""
+
+
+def test_the_token_comes_from_the_environment(
+    served: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MY_TOKEN", f"{_SECRET}\n")
+    assert mcp_server.main(["--auth-token-env", "MY_TOKEN"]) == 0
+    assert served[0]["auth_token"] == _SECRET
+    # workers inherit the environment
+    assert "MY_TOKEN" not in os.environ
+
+
+@pytest.mark.parametrize(
+    ("content", "message"),
+    [
+        (None, "cannot read the bearer token from"),
+        (b"", "is empty"),
+        (b" \n", "is empty"),
+        (b"hush one\nhush two\n", "must be one line"),
+        (b"\xff\xfe", "is not a text file"),
+    ],
+)
+def test_a_bad_token_file_stops_the_start(
+    served: list[dict[str, Any]],
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    content: bytes | None,
+    message: str,
+) -> None:
+    file = tmp_path / "mcp.token"
+    if content is not None:
+        file.write_bytes(content)
+    assert mcp_server.main(["--auth-token-file", str(file)]) == 1
+    errors = capsys.readouterr().err
+    assert message in errors and str(file) in errors
+    assert "hush" not in errors
+    assert served == []
+
+
+@pytest.mark.parametrize(
+    ("value", "message"), [(None, "is not set"), ("", "is empty"), (" ", "is empty")]
+)
+def test_a_bad_token_variable_stops_the_start(
+    served: list[dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    value: str | None,
+    message: str,
+) -> None:
+    monkeypatch.delenv("MY_TOKEN", raising=False)
+    if value is not None:
+        monkeypatch.setenv("MY_TOKEN", value)
+    assert mcp_server.main(["--auth-token-env", "MY_TOKEN"]) == 1
+    errors = capsys.readouterr().err
+    assert message in errors and "MY_TOKEN" in errors
+    assert served == []
+
+
+def test_generate_token(capsys: pytest.CaptureFixture[str]) -> None:
+    tokens = set()
+    for _ in range(2):
+        assert mcp_server.main(["--generate-token"]) == 0
+        output = capsys.readouterr().out
+        # 32 bytes as base64 without padding
+        assert re.fullmatch(r"[A-Za-z0-9_-]{43}\n", output)
+        tokens.add(output)
+    assert len(tokens) == 2
+
+
+@pytest.mark.parametrize(
+    "flags", [["--allow-host", "box.example"], ["--host", "0.0.0.0"]]
+)
+def test_being_reachable_without_a_token_is_warned_about(
+    served: list[dict[str, Any]], caplog: pytest.LogCaptureFixture, flags: list[str]
+) -> None:
+    assert mcp_server.main(flags) == 0
+    (record,) = caplog.records
+    assert record.levelname == "WARNING"
+    assert flags[1] in record.getMessage()
+    assert "no authentication without --auth-token-file" in record.getMessage()
+
+
+def test_a_protected_server_behind_a_proxy(tmp_path: Path) -> None:
+    # as a whole, in a process of its own
+    host = ["--port", "0", "--allow-host", "box.example.ts.net"]
+    for flags, warned in (([], True), (["--auth-token-env", "MY_TOKEN"], False)):
+        process = _spawn(tmp_path, *host, *flags, MY_TOKEN=_SECRET)
+        try:
+            assert process.stderr is not None
+            line = process.stderr.readline().decode()
+            assert ("WARNING: anyone who can reach box.example" in line) == warned
+            if warned:
+                line = process.stderr.readline().decode()
+            url = re.search(r"http://127\.0\.0\.1:(\d+)/mcp", line)
+            assert url is not None, line
+            port = int(url[1])
+            proxied = {"Host": "box.example.ts.net:443"}
+            bare = asyncio.run(_post(port, _message("ping"), **proxied))
+            assert bare.status == (200 if warned else 401)
+            proxied["Authorization"] = f"Bearer {_SECRET}"
+            assert asyncio.run(_post(port, _message("ping"), **proxied)).status == 200
+        finally:
+            process.terminate()
+            _, errors = process.communicate(timeout=30)
+        assert _SECRET.encode() not in errors
 
 
 def test_a_taken_port_is_reported(

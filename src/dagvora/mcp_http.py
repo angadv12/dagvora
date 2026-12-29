@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import binascii
+import hmac
 import ipaddress
 import json
 import logging
@@ -25,6 +26,7 @@ from .mcp_protocol import (
     PROTOCOL_VERSIONS,
     SERVER_NAME,
     SERVER_VERSION,
+    UNAUTHORIZED,
     UNSUPPORTED_PROTOCOL_VERSION,
     encode,
     error_response,
@@ -53,6 +55,10 @@ _BATCH_VERSIONS = (None, "2025-03-26", "2024-11-05")
 
 _LOCAL_ORIGIN = re.compile(r"http://(localhost|127\.0\.0\.1|\[::1\])(:\d+)?")
 _AUTHORITY = re.compile(r"(\[[^\]]*\]|[^:]*)(?::\d*)?")
+_HOST_NAME = re.compile(r"\[[0-9a-f:.]+\]|[a-z0-9_.-]+")
+_BEARER = re.compile(r"bearer[ \t]+(.+)", re.IGNORECASE)
+# what a header can carry unchanged
+_AUTH_TOKEN = re.compile(r"[!-~]+")
 _TOKEN = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
 _PATH = re.compile(r"/[A-Za-z0-9._~/-]*")
 
@@ -121,6 +127,26 @@ def normalize_path(path: str) -> str:
     return path
 
 
+def normalize_host(host: str) -> str:
+    # as it is compared: a proxy may or may not name its port
+    authority = _AUTHORITY.fullmatch(host.strip().lower())
+    if authority is None or not _HOST_NAME.fullmatch(authority[1]):
+        raise ValueError(f"not a host name: {host}")
+    return authority[1]
+
+
+def check_auth_token(token: str) -> str:
+    # one that no request could present must not look like protection. the message
+    # leaves out the token, because it ends up in logs
+    if not token:
+        raise ValueError("the bearer token is empty")
+    if not _AUTH_TOKEN.fullmatch(token):
+        raise ValueError(
+            "the bearer token must be one line of ASCII characters without spaces"
+        )
+    return token
+
+
 def endpoint_url(host: str, port: int, path: str) -> str:
     # an address to connect to, which a wildcard is not
     host = {"": "127.0.0.1", "0.0.0.0": "127.0.0.1", "::": "::1"}.get(host, host)
@@ -138,6 +164,8 @@ class StreamableHTTPServer:
         path: str = DEFAULT_PATH,
         *,
         allowed_origins: Iterable[str] = (),
+        allowed_hosts: Iterable[str] = (),
+        auth_token: str | None = None,
         keep_alive_s: float = _KEEP_ALIVE_S,
         max_body_bytes: int = _MAX_BODY_BYTES,
         request_timeout_s: float = _REQUEST_TIMEOUT_S,
@@ -149,6 +177,10 @@ class StreamableHTTPServer:
         self._allowed_origins = {
             origin.rstrip("/").lower() for origin in allowed_origins
         }
+        self._allowed_hosts = {normalize_host(name) for name in allowed_hosts}
+        self._auth_token = (
+            None if auth_token is None else check_auth_token(auth_token).encode()
+        )
         self._keep_alive_s = keep_alive_s
         self._max_body_bytes = max_body_bytes
         self._request_timeout_s = request_timeout_s
@@ -278,10 +310,8 @@ class StreamableHTTPServer:
         host = request.headers.get("host")
         if host is None and request.version == "HTTP/1.1":
             raise _Refusal(HTTPStatus.BAD_REQUEST, "the Host header is missing")
-        if host is not None and is_loopback(self._host):
-            authority = _AUTHORITY.fullmatch(host)
-            if authority is None or not is_loopback(authority[1]):
-                raise _Refusal(HTTPStatus.FORBIDDEN, f"host not allowed: {host}")
+        if host is not None and not self._is_allowed_host(host):
+            raise _Refusal(HTTPStatus.FORBIDDEN, f"host not allowed: {host}")
         origin = request.headers.get("origin")
         if (
             origin is not None
@@ -289,6 +319,29 @@ class StreamableHTTPServer:
             and origin.lower() not in self._allowed_origins
         ):
             raise _Refusal(HTTPStatus.FORBIDDEN, f"origin not allowed: {origin}")
+
+    def _is_allowed_host(self, host: str) -> bool:
+        if not self._allowed_hosts and not is_loopback(self._host):
+            # which names lead to this computer is not known
+            return True
+        authority = _AUTHORITY.fullmatch(host.lower())
+        return authority is not None and (
+            is_loopback(authority[1]) or authority[1] in self._allowed_hosts
+        )
+
+    def _check_token(self, request: _Request) -> None:
+        if self._auth_token is None:
+            return
+        given = _BEARER.fullmatch(request.headers.get("authorization", ""))
+        if given is None or not hmac.compare_digest(
+            given[1].encode("latin-1"), self._auth_token
+        ):
+            raise _Refusal(
+                HTTPStatus.UNAUTHORIZED,
+                "Unauthorized",
+                code=UNAUTHORIZED,
+                headers={"WWW-Authenticate": f'Bearer realm="{SERVER_NAME}"'},
+            )
 
     def _is_health_check(self, request: _Request) -> bool:
         if request.path != HEALTH_PATH:
@@ -311,6 +364,8 @@ class StreamableHTTPServer:
                 HTTPStatus.NOT_FOUND,
                 f"nothing at {request.path}; the MCP endpoint is {self._path}",
             )
+        # before anything else about the endpoint, and before the body is read
+        self._check_token(request)
         if request.method != "POST":
             # GET streams and DELETE belonged to the sessions of earlier versions
             raise _method_not_allowed(request, "POST")

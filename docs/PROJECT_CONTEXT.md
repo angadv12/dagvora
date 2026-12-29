@@ -119,7 +119,9 @@ Stage 10, Codex CLI backend & MCP server (`src/dagvora/codex_cli.py`, `src/dagvo
 - The HTTP server (`src/dagvora/mcp_http.py`) is written on `asyncio.start_server`, so pydantic stays the only dependency. `DagvoraMCPServer` knows nothing about HTTP; `src/dagvora/mcp_protocol.py` holds what both need
 - One connection serves one request and is then closed. So whatever the client does to the connection during a call is about that call: hanging up cancels it, in both eras, because no client could come back for the answer. A cancelled run can be resumed
 - `dagvora_plan`, `dagvora_run`, and `dagvora_resume` are answered as an SSE stream when `Accept` names `text/event-stream`, with a comment every 15 seconds to keep the connection open. Everything else is answered as JSON
-- `Origin` must be localhost or given with `--allow-origin`, and `Host` must be loopback when the server is bound to loopback. There are no CORS headers, so a web page still cannot call the server directly, and there is no authentication
+- `Origin` must be localhost or given with `--allow-origin`, and `Host` must be loopback or given with `--allow-host`, whatever its port. Only a server bound to another address and without `--allow-host` accepts any `Host`. There are no CORS headers, so a web page still cannot call the server directly
+- With `--auth-token-file` or `--auth-token-env`, every request to the endpoint needs `Authorization: Bearer <token>`. The checks run in this order: `Host` and `Origin` (403), `/health` (open), unknown path (404), token (401 with `-32001`, before the body is read), then method and media types. An empty or unusable token stops the start instead of leaving the server open. Without either flag there is no authentication, and `DAGVORA_MCP_TOKEN` is not picked up by itself
+- Behind Tailscale Funnel or another tunnel the server stays on loopback with `--allow-host <public name>` and a token; it warns at the start when it is exposed without one. `--print-config` never reads the token: clients take it from `DAGVORA_MCP_TOKEN` (or the `--auth-token-env` name), and `--public-url` adds the `--allow-host` and token flags that such a server needs. A token variable is removed from the server's environment, so workers do not inherit it
 - `MCP-Protocol-Version`, `Mcp-Method`, and `Mcp-Name` must match the message (`-32020` if not). Missing ones are tolerated, although `2026-07-28` requires them, and the version header alone makes a request modern
 - An unknown method is a 404, except for a request whose header names a legacy version. There 404 means that the session has expired, and Codex asks for `resources/list` whether or not a server offers resources
 - `initialize` returns an `Mcp-Session-Id`, which nothing requires or checks. It exists because legacy clients cancel with a separate `notifications/cancelled`, whose request id may be in use by other clients too. Without the session id such a notification is ignored
@@ -137,6 +139,6 @@ Stage 10, Codex CLI backend & MCP server (`src/dagvora/codex_cli.py`, `src/dagvo
 - Stage 7: retries, timeouts, budgets, SQLite WAL persistence, checkpoint/resume & graph rollback, COMPLETE
 - Stage 8: observability, OpenTelemetry tracing, CLI & empirical benchmarks, COMPLETE
 - Stage 9: Claude Code backend, live terminal view, `dagvora run` & `dagvora resume`, COMPLETE
-- Stage 10: Codex CLI backend & `dagvora-mcp` server (Streamable HTTP and stdio), COMPLETE
+- Stage 10: Codex CLI backend & `dagvora-mcp` server (Streamable HTTP with bearer tokens, and stdio), COMPLETE
 
 Future work: distributed multi-host worker pools (Redis/Postgres backends), OS/container command sandboxing, and live SWE-bench evaluation runs.
