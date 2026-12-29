@@ -4,6 +4,7 @@ import importlib
 import json
 import logging
 import os
+import secrets
 import shlex
 import shutil
 import signal
@@ -18,6 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
 from typing import Any, BinaryIO, Literal, Protocol
+from urllib.parse import urlsplit
 
 from pydantic import (
     BaseModel,
@@ -50,8 +52,10 @@ from .mcp_http import (
     DEFAULT_PORT,
     Calls,
     StreamableHTTPServer,
+    check_auth_token,
     endpoint_url,
     is_loopback,
+    normalize_host,
     normalize_path,
 )
 from .mcp_protocol import (
@@ -123,6 +127,8 @@ finds its run_id."""
 # a run can take hours, while codex gives up on a tool after a minute and claude
 # code after half an hour without an answer
 _TOOL_TIMEOUT_S = 7200
+# where the printed configuration has clients look for the bearer token
+_TOKEN_VARIABLE = "DAGVORA_MCP_TOKEN"
 
 
 class MCPServerError(DagvoraError):
@@ -833,11 +839,19 @@ class DagvoraMCPServer:
         path: str = DEFAULT_PATH,
         *,
         allowed_origins: Iterable[str] = (),
+        allowed_hosts: Iterable[str] = (),
+        auth_token: str | None = None,
         on_start: Callable[[StreamableHTTPServer], None] | None = None,
     ) -> None:
         # runs until cancelled, which cancels the calls, whose runs can then be resumed
         async with StreamableHTTPServer(
-            self, host, port, path, allowed_origins=allowed_origins
+            self,
+            host,
+            port,
+            path,
+            allowed_origins=allowed_origins,
+            allowed_hosts=allowed_hosts,
+            auth_token=auth_token,
         ) as http:
             if on_start is not None:
                 on_start(http)
@@ -1292,9 +1306,33 @@ def _server_command() -> list[str]:
     return [sys.executable, "-m", "dagvora.mcp_server"]
 
 
-def _http_registration(url: str, serve: Sequence[str]) -> str:
+def _http_registration(options: argparse.Namespace) -> str:
+    url = options.public_url or endpoint_url(options.host, options.port, options.path)
     # claude code ignores a url without a type
-    server = {"type": "http", "url": url, "timeout": _TOOL_TIMEOUT_S * 1000}
+    server: dict[str, Any] = {"type": "http", "url": url}
+    token_setup = codex_token = blob_token = ""
+    add_header: list[str] = []
+    if (variable := _token_variable(options)) is not None:
+        # only ever the name of the variable: this never reads the token
+        bearer = f"Bearer ${{{variable}}}"
+        server["headers"] = {"Authorization": bearer}
+        add_header = ["--header", f"Authorization: {bearer}"]
+        codex_token = f"bearer_token_env_var = {json.dumps(variable)}\n"
+        value = "'<your-token>'"
+        if options.auth_token_file is not None:
+            value = f'"$(cat {shlex.quote(_absolute(options.auth_token_file))})"'
+        token_setup = f"""
+# Every client sends the header Authorization: Bearer <your-token>. Claude Code and
+# Codex read the token from this variable, which must be set where they start
+export {variable}={value}
+"""
+    if options.public_url is not None:
+        blob_token = f"""
+# or, for sessions anywhere: add this URL as an MCP server on the Customize page, with
+# the header Authorization: Bearer <your-token>
+# {url}
+"""
+    server["timeout"] = _TOOL_TIMEOUT_S * 1000
     # as json, because claude mcp add has no flag for the timeout
     add = shlex.join(
         [
@@ -1305,14 +1343,14 @@ def _http_registration(url: str, serve: Sequence[str]) -> str:
     short_add = shlex.join(
         [
             *("claude", "mcp", "add", "--transport", "http", "--scope", "user"),
-            *(SERVER_NAME, url),
+            *(SERVER_NAME, url, *add_header),
         ]
     )
     mcp_json = json.dumps({"mcpServers": {SERVER_NAME: server}}, indent=2)
     return f"""\
 # Start the server first and keep it running; every client below shares it
-{shlex.join(serve)}
-
+{shlex.join(_serve_command(options))}
+{token_setup}
 # Claude Code: run this once
 {add}
 # or this, if no run will stay silent for long: it leaves the tool timeout as it is
@@ -1321,7 +1359,7 @@ def _http_registration(url: str, serve: Sequence[str]) -> str:
 # Codex: add this to ~/.codex/config.toml
 [mcp_servers.{SERVER_NAME}]
 url = {json.dumps(url)}
-tool_timeout_sec = {_TOOL_TIMEOUT_S}
+{codex_token}tool_timeout_sec = {_TOOL_TIMEOUT_S}
 
 # Blob: have it run the command at the top as a service on this computer, and make a
 # plugin on the Customize page with these two files, for sessions on this computer
@@ -1329,7 +1367,7 @@ tool_timeout_sec = {_TOOL_TIMEOUT_S}
 {_plugin_manifest()}
 # .mcp.json
 {mcp_json}
-
+{blob_token}
 # Without a server to keep running: each client can start its own over stdio.
 # For that setup, add --stdio to this command: dagvora-mcp --stdio --print-config
 """
@@ -1418,6 +1456,24 @@ def _url_path(text: str) -> str:
         raise argparse.ArgumentTypeError(str(error)) from None
 
 
+def _host_name(text: str) -> str:
+    try:
+        return normalize_host(text)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(str(error)) from None
+
+
+def _public_url(text: str) -> str:
+    try:
+        url = urlsplit(text)
+        normalize_host(url.netloc)
+    except ValueError:
+        url = None
+    if url is None or url.scheme not in ("http", "https") or url.query or url.fragment:
+        raise argparse.ArgumentTypeError(f"not the url of a server: {text}")
+    return text
+
+
 def _parse_command_line(argv: Sequence[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="dagvora-mcp",
@@ -1450,21 +1506,106 @@ def _parse_command_line(argv: Sequence[str] | None) -> argparse.Namespace:
         help="also accept requests with this Origin header, such as "
         "https://example.com; those from localhost always are (repeatable)",
     )
+    http.add_argument(
+        "--allow-host",
+        action="append",
+        type=_host_name,
+        metavar="HOST",
+        help="also accept requests for this host name, such as the one of a tunnel or "
+        "reverse proxy; the port does not matter (repeatable)",
+    )
+    # never the token itself, which every user of this computer could see in ps
+    token = http.add_mutually_exclusive_group()
+    token.add_argument(
+        "--auth-token-file",
+        metavar="PATH",
+        help="require the bearer token in this file from every client",
+    )
+    token.add_argument(
+        "--auth-token-env",
+        metavar="NAME",
+        help="require the bearer token in this environment variable from every client",
+    )
+    http.add_argument(
+        "--public-url",
+        type=_public_url,
+        metavar="URL",
+        help="with --print-config: where clients reach the server through a tunnel or "
+        "reverse proxy, such as https://example.ts.net/mcp",
+    )
+    parser.add_argument(
+        "--generate-token",
+        action="store_true",
+        help="print a new random token for --auth-token-file and exit",
+    )
     parser.add_argument(
         "--print-config",
         action="store_true",
         help="show how to register the server in Claude Code, Codex, and Blob",
     )
     options = parser.parse_args(argv)
-    for flag in ("host", "port", "path", "allow_origin"):
+    for flag in (
+        *("host", "port", "path", "allow_origin", "allow_host"),
+        *("auth_token_file", "auth_token_env", "public_url"),
+    ):
         if options.stdio and getattr(options, flag) is not None:
             parser.error(f"--{flag.replace('_', '-')} cannot be used with --stdio")
+    if options.public_url is not None and not options.print_config:
+        parser.error("--public-url can only be used with --print-config")
     if options.host is None:
         options.host = DEFAULT_HOST
     if options.port is None:
         options.port = DEFAULT_PORT
     options.path = options.path or DEFAULT_PATH
+    if options.public_url is not None:
+        if urlsplit(options.public_url).path in ("", "/"):
+            options.public_url = options.public_url.rstrip("/") + options.path
+        # the command that is printed must start a server that this url can reach
+        public_host = normalize_host(urlsplit(options.public_url).netloc)
+        allowed = options.allow_host or []
+        if not is_loopback(public_host) and public_host not in allowed:
+            options.allow_host = [*allowed, public_host]
+        if _token_variable(options) is None:
+            options.auth_token_env = _TOKEN_VARIABLE
     return options
+
+
+def _token_variable(options: argparse.Namespace) -> str | None:
+    # where clients find the token, if the server asks for one
+    if options.auth_token_file is not None:
+        return _TOKEN_VARIABLE
+    name: str | None = options.auth_token_env
+    return name
+
+
+def _absolute(path: str) -> str:
+    return os.path.abspath(os.path.expanduser(path))
+
+
+def _read_token(options: argparse.Namespace) -> str | None:
+    if options.auth_token_file is not None:
+        source = options.auth_token_file
+        try:
+            token = Path(source).expanduser().read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            raise MCPServerError(f"{source} is not a text file") from None
+        except (OSError, RuntimeError) as error:
+            reason = getattr(error, "strerror", None) or error
+            raise MCPServerError(
+                f"cannot read the bearer token from {source}: {reason}"
+            ) from None
+    elif options.auth_token_env is not None:
+        source = f"the environment variable {options.auth_token_env}"
+        # removed, so that the workers, which run commands of their own, do not get it
+        token = os.environ.pop(options.auth_token_env, None)
+        if token is None:
+            raise MCPServerError(f"{source} is not set")
+    else:
+        return None
+    try:
+        return check_auth_token(token.strip())
+    except ValueError as error:
+        raise MCPServerError(f"{source}: {error}") from None
 
 
 def _serve_command(options: argparse.Namespace) -> list[str]:
@@ -1479,6 +1620,12 @@ def _serve_command(options: argparse.Namespace) -> list[str]:
             command += [flag, str(value)]
     for origin in options.allow_origin or ():
         command += ["--allow-origin", origin]
+    for host in options.allow_host or ():
+        command += ["--allow-host", host]
+    if options.auth_token_file is not None:
+        command += ["--auth-token-file", _absolute(options.auth_token_file)]
+    if options.auth_token_env is not None:
+        command += ["--auth-token-env", options.auth_token_env]
     return command
 
 
@@ -1493,12 +1640,14 @@ def _announce(http: StreamableHTTPServer) -> None:
 
 def main(argv: Sequence[str] | None = None) -> int:
     options = _parse_command_line(argv)
+    if options.generate_token:
+        print(secrets.token_urlsafe(32))
+        return 0
     if options.print_config:
         if options.stdio:
             print(_stdio_registration(), end="")
         else:
-            url = endpoint_url(options.host, options.port, options.path)
-            print(_http_registration(url, _serve_command(options)), end="")
+            print(_http_registration(options), end="")
         return 0
 
     logging.basicConfig(
@@ -1507,17 +1656,27 @@ def main(argv: Sequence[str] | None = None) -> int:
     if options.stdio:
         _main_stdio()
         return 0
+    try:
+        auth_token = _read_token(options)
+    except MCPServerError as error:
+        print(f"dagvora-mcp: {error}", file=sys.stderr)
+        return 1
+    exposed = list(options.allow_host or ())
     if not is_loopback(options.host):
+        exposed.append(options.host or "this computer")
+    if exposed and auth_token is None:
         _logger.warning(
             "anyone who can reach %s can run coding agents on this computer: there is "
-            "no authentication",
-            options.host or "this computer",
+            "no authentication without --auth-token-file or --auth-token-env",
+            " or ".join(exposed),
         )
     serving = DagvoraMCPServer().serve_http(
         options.host,
         options.port,
         options.path,
         allowed_origins=options.allow_origin or (),
+        allowed_hosts=options.allow_host or (),
+        auth_token=auth_token,
         on_start=_announce,
     )
     try:
